@@ -76,10 +76,12 @@ close(Conn, #{id := Id} = Call, Seq, Status, Usage) ->
         _ -> {<<"UPSTREAM">>, json:encode(Usage)}
     end,
     Sql = "UPDATE gatewong.attempts SET status=$2,finished_at=now(),usage=$3::text::jsonb,
-           first_content_ms=$4,usage_source=$5, failure_reason=$7 WHERE request_id=$1 AND seq=$6",
+           first_content_ms=$4,usage_source=$5, failure_reason=$7, upstream_request_id=$8
+           WHERE request_id=$1 AND seq=$6",
     State = atom_to_binary(Status),
     {ok, 1} = epgsql:equery(Conn, Sql, [Id, State, Json, maps:get(first, Call, null), Source, Seq,
-                                      maps:get(reason, Call, null)]),
+                                      maps:get(reason, Call, null),
+                                      maps:get(upstream_request_id, Call, null)]),
     ok.
 
 %% The scanner holds the same attempt lock as settle_locked/4. Never overwrite

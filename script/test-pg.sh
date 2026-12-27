@@ -30,7 +30,8 @@ PGPORT=55439
     -f priv/migrations/009_reconciliation.sql \
     -f priv/migrations/010_operations.sql \
     -f priv/migrations/011_jobs.sql \
-    -f priv/migrations/012_recovery.sql
+    -f priv/migrations/012_recovery.sql \
+    -f priv/migrations/013_protocols.sql
 "$pg_bin/psql" -X -v ON_ERROR_STOP=1 -h "$pg_socket" -p "$PGPORT" \
     -U gatewong_migration -d gatewong_test <<'SQL'
 CREATE ROLE gatewong_test_reader LOGIN;

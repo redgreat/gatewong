@@ -1,0 +1,8 @@
+channel,currency,request_ref,amount
+acme,USD,req-001,0.01000000
+acme,USD,req-002,0.02000000
+beta,EUR,req-003,0.04000000
+acme,USD,req-001,0.01000000
+acme,USD,,0.10000000
+beta,EUR,,0.20000000
+epsilon,USD,,0.08000000

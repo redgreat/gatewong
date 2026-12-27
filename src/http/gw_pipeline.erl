@@ -171,18 +171,22 @@ admission_error(_, Req) -> failure(503, unavailable, Req).
 attempt(Req, Call, Candidate, Rest, {Url, Cipher, Nonce, KeyVersion}, Payload) ->
     Channel = maps:get(<<"channel_id">>, Candidate),
     Model = maps:get(<<"upstream_model">>, Candidate),
-    Deadline = maps:get(start, Call) + 120000,
+    Provider = gw_provider:module(maps:get(<<"protocol">>, Candidate, <<"openai_compatible">>)),
+    Tracked = Call#{provider => Provider, model => Model},
+    Deadline = maps:get(start, Tracked) + 120000,
     Result = case gw_upstream:decrypt(Channel, Cipher, Nonce, KeyVersion) of
         {ok, Secret} ->
-            forward(Req, Call, Url, Secret, Payload#{<<"model">> => Model}, Deadline);
+            forward(Req, Tracked, Url, Secret, Payload, Deadline);
         _ -> {error, credentials}
     end,
     case Result of
+        {error, unsupported_parameter, _} ->
+            abandon(Req, Tracked#{reason => <<"unsupported_parameter">>});
         {error, 429, RetryAfter, Usage} ->
-            Updated = Call#{reason => <<"http_429">>, usage => gw_usage:observe(#{<<"usage">> => Usage}, #{})},
+            Updated = Tracked#{reason => <<"http_429">>, usage => gw_usage:observe(#{<<"usage">> => Usage}, #{})},
             retry(Req, Updated, Rest, Payload, 429, cooldown(RetryAfter), Deadline);
         {error, connection_failed} ->
-            retry(Req, Call#{reason => <<"connection_failed">>}, Rest, Payload, 502, failure, Deadline);
+            retry(Req, Tracked#{reason => <<"connection_failed">>}, Rest, Payload, 502, failure, Deadline);
         {error, Code, _, Usage} ->
             Outcome = case Code of
                 401 -> credentials;
@@ -190,26 +194,32 @@ attempt(Req, Call, Candidate, Rest, {Url, Cipher, Nonce, KeyVersion}, Payload) -
                 N when N < 500 -> neutral;
                 _ -> failure
             end,
-            Updated = Call#{reason => <<"http_", (integer_to_binary(Code))/binary>>,
+            Updated = Tracked#{reason => <<"http_", (integer_to_binary(Code))/binary>>,
                             usage => gw_usage:observe(#{<<"usage">> => Usage}, #{})},
             reject(Req, Updated, case Code of 400 -> 400; _ -> 502 end, Outcome);
-        {error, credentials} -> reject(Req, Call#{reason => <<"credentials">>}, 503, credentials);
+        {error, credentials} -> reject(Req, Tracked#{reason => <<"credentials">>}, 503, credentials);
         Response -> Response
     end.
 
 forward(Req, Call, Url, Secret, Payload, Deadline) ->
-    case gw_upstream:open(Url) of
-        {ok, Conn, Host, Base} ->
-            maps:get(guard, Call) ! {connection, Conn},
-            try
-                Path = gw_upstream:endpoint(Base, <<"chat/completions">>),
-                case gw_model_client:chat(Conn, Host, Path, Secret, Payload, Deadline) of
-                    {error, connection_failed} = Error -> Error;
-                    {error, _, _, _} = Error -> Error;
-                    Result -> respond(Result, Call, Req)
-                end
-            after gun:close(Conn) end;
-        _ -> {error, connection_failed}
+    Provider = maps:get(provider, Call),
+    case Provider:encode(Payload, maps:get(model, Call), Secret) of
+        {ok, Resource, Body, Auth} ->
+            case gw_upstream:open(Url) of
+                {ok, Conn, Host, Base} ->
+                    maps:get(guard, Call) ! {connection, Conn},
+                    try
+                        Path = gw_upstream:endpoint(Base, Provider:version(), Resource),
+                        case gw_model_client:chat(Conn, Host, Path, Auth, Body, Deadline) of
+                            {error, connection_failed} = Error -> Error;
+                            {error, _, _, _} = Error -> Error;
+                            Result -> respond(Result, Call, Req)
+                        end
+                    after gun:close(Conn) end;
+                _ -> {error, connection_failed}
+            end;
+        {error, {unsupported_parameter, _} = Reason} -> {error, unsupported_parameter, Reason};
+        {error, _} -> {error, invalid_response}
     end.
 
 cooldown(undefined) -> failure;
@@ -259,16 +269,21 @@ reject(Req, Call, Status, Outcome) ->
     gw_breaker:report(maps:get(ticket, Call), Outcome),
     failed(Status, maps:remove(ticket, Call), Req).
 
-respond({ok, #{<<"choices">> := Choices} = Body}, Call, Req) when is_list(Choices) ->
-    case finish(observe(Body, Call), completed) of
-        ok -> reply(200, Body#{<<"model">> => maps:get(name, Call)}, Req);
-        error -> failure(503, unavailable, Req)
+respond({ok, Body, Headers}, #{provider := Provider} = Call, Req) ->
+    Tracked = Call#{upstream_request_id => proplists:get_value(Provider:request_id_header(), Headers)},
+    case Provider:decode(Body, maps:get(model, Tracked)) of
+        {ok, #{<<"choices">> := Choices} = Chat} when is_list(Choices) ->
+            case finish(observe(Chat, Tracked), completed) of
+                ok -> reply(200, Chat#{<<"model">> => maps:get(name, Tracked)}, Req);
+                error -> failure(503, unavailable, Req)
+            end;
+        _ -> failed(502, Tracked#{reason => <<"invalid_response">>}, Req)
     end;
-respond({stream, State}, Call, Req) ->
-    Headers = #{<<"content-type">> => <<"text/event-stream">>, <<"cache-control">> => <<"no-store">>,
-                <<"x-accel-buffering">> => <<"no">>},
-    StreamReq = cowboy_req:stream_reply(200, Headers, Req),
-    stream(State, Call, StreamReq);
+respond({stream, State, Headers}, #{provider := Provider} = Call, Req) ->
+    H = #{<<"content-type">> => <<"text/event-stream">>, <<"cache-control">> => <<"no-store">>,
+          <<"x-accel-buffering">> => <<"no">>},
+    StreamReq = cowboy_req:stream_reply(200, H, Req),
+    stream(State, Call#{upstream_request_id => proplists:get_value(Provider:request_id_header(), Headers)}, StreamReq);
 respond({error, timeout}, Call, Req) -> failed(504, Call#{reason => <<"timeout">>}, Req);
 respond(_, Call, Req) -> failed(502, Call#{reason => <<"invalid_response">>}, Req).
 
@@ -278,18 +293,37 @@ stream(State, Call, Req) ->
         _ -> interrupted(Call, Req)
     end.
 
-emit([], Next, Call, Req) -> stream(Next, Call, Req);
-emit([done | _], _, Call, Req) ->
+%% Vendor events are translated to Chat Completions before the shared stream
+%% logic runs, so usage accounting and the [DONE] terminator stay identical.
+emit(Events, Next, Call, Req) ->
+    case translate(Events, Call) of
+        {ok, Translated} -> emit_chat(Translated, Next, Call, Req);
+        error -> interrupted(Call, Req)
+    end.
+
+translate(Events, Call) -> translate(Events, Call, []).
+
+translate([], _, Acc) -> {ok, Acc};
+translate([done | _], _, Acc) -> {ok, Acc ++ [done]};
+translate([Event | Rest], #{provider := Provider, model := Model} = Call, Acc) ->
+    case Provider:event(Event, Model) of
+        skip -> translate(Rest, Call, Acc);
+        {ok, Chats} -> translate(Rest, Call, Acc ++ Chats);
+        {stop, Chats} -> {ok, Acc ++ Chats ++ [done]}
+    end.
+
+emit_chat([], Next, Call, Req) -> stream(Next, Call, Req);
+emit_chat([done | _], _, Call, Req) ->
     case finish(Call, completed) of
         ok -> cowboy_req:stream_body(<<"data: [DONE]\n\n">>, fin, Req);
         error -> stream_error(Req)
     end,
     Req;
-emit([Event | Rest], Next, Call, Req) when is_map(Event), not is_map_key(<<"choices">>, Event),
+emit_chat([Event | Rest], Next, Call, Req) when is_map(Event), not is_map_key(<<"choices">>, Event),
         not is_map_key(<<"error">>, Event),
         (is_map_key(<<"usage">>, Event) orelse is_map_key(<<"usage_delta">>, Event)) ->
-    emit([Event#{<<"choices">> => []} | Rest], Next, Call, Req);
-emit([#{<<"choices">> := Choices} = Event | Rest], Next, Call, Req) when is_list(Choices) ->
+    emit_chat([Event#{<<"choices">> => []} | Rest], Next, Call, Req);
+emit_chat([#{<<"choices">> := Choices} = Event | Rest], Next, Call, Req) when is_list(Choices) ->
     Data = json:encode(Event#{<<"model">> => maps:get(name, Call)}),
     Updated = observe(Event, Call),
     case Updated =/= Call of
@@ -297,9 +331,9 @@ emit([#{<<"choices">> := Choices} = Event | Rest], Next, Call, Req) when is_list
         false -> ok
     end,
     try cowboy_req:stream_body([<<"data: ">>, Data, <<"\n\n">>], nofin, Req) of
-        ok -> emit(Rest, Next, Updated, Req)
+        ok -> emit_chat(Rest, Next, Updated, Req)
     catch exit:_ -> finish(Updated, interrupted), Req end;
-emit(_, _, Call, Req) -> interrupted(Call, Req).
+emit_chat(_, _, Call, Req) -> interrupted(Call, Req).
 
 interrupted(Call, Req) ->
     finish(Call#{reason => <<"stream_interrupted">>}, interrupted),
@@ -380,6 +414,17 @@ settle_retry(Call, Status, Delays) ->
 failed(Status, Call, Req) ->
     finish(Call, failed),
     failure(Status, upstream_error, Req).
+
+%% The caller asked for a parameter the upstream protocol cannot express. That is
+%% not the channel's fault, so it must not feed the breaker.
+abandon(Req, Call) ->
+    case maps:find(ticket, Call) of
+        {ok, Ticket} -> gw_breaker:report(Ticket, neutral);
+        error -> ok
+    end,
+    persist(Call, failed),
+    maps:get(guard, Call) ! finished,
+    failure(400, unsupported_parameter, Req).
 
 failure(Status, Code, Req) ->
     reply(Status, #{error => #{message => atom_to_binary(Code), type => Code, code => Code}}, Req).

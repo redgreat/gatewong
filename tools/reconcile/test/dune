@@ -1,0 +1,8 @@
+(test
+ (name runner)
+ (libraries reconcile_lib)
+ (deps
+  (file data/statement.csv)
+  (file data/gateway.jsonl)
+  (file data/clean_statement.csv)
+  (file data/clean_gateway.jsonl)))

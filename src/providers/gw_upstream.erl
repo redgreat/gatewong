@@ -1,5 +1,5 @@
 -module(gw_upstream).
--export([base_url/1, probe/2, open/1, endpoint/2, encrypt/2, decrypt/4]).
+-export([base_url/1, probe/3, open/1, endpoint/2, endpoint/3, encrypt/2, decrypt/4]).
 
 base_url(Url) when is_binary(Url), byte_size(Url) =< 512 ->
     try target(Url) of
@@ -53,9 +53,10 @@ policy(Origin, Scheme) ->
 origins(Key) ->
     [list_to_binary(string:trim(Value)) || Value <- string:split(os:getenv(Key, ""), ",", all)].
 
-probe(Url, Secret) ->
+probe(Url, Secret, Protocol) ->
+    Provider = gw_provider:module(Protocol),
     {Pid, Monitor} = spawn_monitor(fun() ->
-        Result = try request(Url, Secret) catch _:_ -> {error, connection_failed} end,
+        Result = try request(Url, Secret, Provider) catch _:_ -> {error, connection_failed} end,
         exit({probe_result, Result})
     end),
     receive
@@ -67,10 +68,10 @@ probe(Url, Secret) ->
         {error, timeout}
     end.
 
-request(Url, Secret) ->
+request(Url, Secret, Provider) ->
     case open(Url) of
         {ok, Connection, HostHeader, Path} ->
-            try get_models(Connection, HostHeader, Path, Secret)
+            try get_models(Connection, HostHeader, Path, Secret, Provider)
             after gun:close(Connection)
             end;
         Error -> Error
@@ -129,12 +130,11 @@ transport(<<"https://", _/binary>>, Host) ->
         {customize_hostname_check, [{match_fun, public_key:pkix_verify_hostname_match_fun(https)}]}
     ]}.
 
-get_models(Connection, Host, Base, Secret) ->
+get_models(Connection, Host, Base, Secret, Provider) ->
     case gun:await_up(Connection, 3500) of
         {ok, _} ->
-            Path = endpoint(Base, <<"models">>),
-            Ref = gun:get(Connection, Path, [{<<"host">>, Host},
-                {<<"authorization">>, <<"Bearer ", Secret/binary>>}]),
+            Path = endpoint(Base, Provider:version(), <<"models">>),
+            Ref = gun:get(Connection, Path, [{<<"host">>, Host} | Provider:auth(Secret)]),
             case gun:await(Connection, Ref, 3500) of
                 {response, _, 200, _} -> ok;
                 {response, _, Status, _} -> {error, {http_status, Status}};
@@ -185,7 +185,11 @@ key(Version) ->
     end.
 
 endpoint(Base, Resource) ->
-    case filename:basename(Base) of
-        <<"v1">> -> <<Base/binary, "/", Resource/binary>>;
-        _ -> <<Base/binary, "/v1/", Resource/binary>>
+    endpoint(Base, <<"v1">>, Resource).
+
+%% A base_url may already carry the API version; do not double it.
+endpoint(Base, Version, Resource) ->
+    case filename:basename(Base) =:= Version of
+        true -> <<Base/binary, "/", Resource/binary>>;
+        false -> <<Base/binary, "/", Version/binary, "/", Resource/binary>>
     end.

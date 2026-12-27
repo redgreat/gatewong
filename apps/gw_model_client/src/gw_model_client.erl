@@ -2,15 +2,15 @@
 -export([chat/6, next/1]).
 
 %% Caller owns the Gun connection. Pull one batch at a time for backpressure.
-chat(Conn, Host, Path, Secret, Payload, Deadline) ->
-    Stream = maps:get(<<"stream">>, Payload, false),
-    Headers = [{<<"host">>, Host}, {<<"content-type">>, <<"application/json">>},
-               {<<"authorization">>, <<"Bearer ", Secret/binary>>}],
+%% Auth carries the protocol-specific credential headers; the response headers
+%% come back so the pipeline can read the vendor's request number.
+chat(Conn, Host, Path, Auth, Payload, Deadline) ->
+    Headers = [{<<"host">>, Host}, {<<"content-type">>, <<"application/json">>} | Auth],
     case gun:await_up(Conn, min(5000, remaining(Deadline))) of
         {ok, _} ->
             case remaining(Deadline) of
                 0 -> {error, timeout};
-                _ -> send_chat(Conn, Path, Headers, Payload, Stream, Deadline)
+                _ -> send_chat(Conn, Path, Headers, Payload, maps:get(<<"stream">>, Payload, false), Deadline)
             end;
         _ -> {error, connection_failed}
     end.
@@ -22,16 +22,16 @@ send_chat(Conn, Path, Headers, Payload, Stream, Deadline) ->
         {response, nofin, 200, H} when Stream ->
             Type = proplists:get_value(<<"content-type">>, H, <<>>),
             case binary:split(string:lowercase(Type), <<";">>) of
-                [<<"text/event-stream">> | _] -> {stream, State};
+                [<<"text/event-stream">> | _] -> {stream, State, H};
                 _ -> {error, invalid_response}
             end;
-        {response, nofin, 200, _} -> body(State, <<>>);
+        {response, nofin, 200, H} -> body(State, <<>>, H);
         {response, Fin, Status, H} when Status >= 400 ->
             Usage = case Fin of
                 fin -> #{};
                 nofin ->
-                    case body(State, <<>>) of
-                        {ok, #{<<"usage">> := U}} when is_map(U) -> U;
+                    case body(State, <<>>, H) of
+                        {ok, #{<<"usage">> := U}, _} when is_map(U) -> U;
                         _ -> #{}
                     end
             end,
@@ -49,17 +49,17 @@ await({Conn, Ref, Deadline, _, _}) ->
         Ms -> gun:await(Conn, Ref, Ms)
     end.
 
-body({Conn, Ref, _, _, _} = State, Acc) ->
+body({Conn, Ref, _, _, _} = State, Acc, Headers) ->
     case await(State) of
         {data, Fin, Bytes} when byte_size(Acc) + byte_size(Bytes) =< 8388608 ->
             Bin = <<Acc/binary, Bytes/binary>>,
             case Fin of
                 fin ->
-                    try {ok, json:decode(Bin)}
+                    try {ok, json:decode(Bin), Headers}
                     catch error:_ -> {error, invalid_response} end;
                 nofin ->
                     gun:update_flow(Conn, Ref, 1),
-                    body(State, Bin)
+                    body(State, Bin, Headers)
             end;
         {error, timeout} -> {error, timeout};
         _ -> {error, invalid_response}

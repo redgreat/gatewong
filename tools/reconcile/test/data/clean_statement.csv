@@ -1,0 +1,3 @@
+channel,currency,request_ref,amount
+acme,USD,req-001,0.01000000
+acme,USD,,0.10000000

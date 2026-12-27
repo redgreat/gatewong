@@ -1,5 +1,5 @@
 -module(gw_catalog).
--export([read/2, write/4, check_upstream/5]).
+-export([read/2, write/4, check_upstream/6]).
 
 read(Action, Id) ->
     protect(fun() -> read_data(Action, Id) end).
@@ -253,7 +253,7 @@ change(new_provider, _, Data, Actor) ->
         row(Conn, "INSERT INTO gatewong.providers VALUES ($1, $2) RETURNING *", [Id, Name])
     end);
 change(new_channel, _, Data, Actor) ->
-    validate_protocol(Data),
+    Protocol = validate_protocol(Data),
     Id = id(),
     Provider = field(<<"provider_id">>, Data, 64),
     Name = field(<<"name">>, Data, 100),
@@ -262,12 +262,13 @@ change(new_channel, _, Data, Actor) ->
     {ok, Cipher, Nonce, KeyVersion} = seal(Id, Data),
     mutation(new_channel, Id, Actor, false, fun(Conn) ->
         command(Conn, "INSERT INTO gatewong.channels
-            (id, provider_id, name, base_url, billing_mode, secret_ciphertext, secret_nonce, secret_key_version)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8)", [Id, Provider, Name, Url, Billing, Cipher, Nonce, KeyVersion]),
+            (id, provider_id, name, protocol, base_url, billing_mode, secret_ciphertext, secret_nonce, secret_key_version)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+            [Id, Provider, Name, Protocol, Url, Billing, Cipher, Nonce, KeyVersion]),
         channel(Conn, Id)
     end);
 change(edit_channel, Id, Data, Actor) ->
-    validate_protocol(Data),
+    Protocol = validate_protocol(Data),
     Name = optional(<<"name">>, Data, fun(V) -> text(V, 100) end),
     Url = optional(<<"base_url">>, Data, fun(V) -> unwrap(gw_upstream:base_url(V)) end),
     Billing = optional(<<"billing_mode">>, Data, fun billing/1),
@@ -279,9 +280,11 @@ change(edit_channel, Id, Data, Actor) ->
     end,
     mutation(edit_channel, Id, Actor, true, fun(Conn) ->
         Old = channel(Conn, Id),
-        Changed = Cipher =/= null orelse (Url =/= null andalso Url =/= maps:get(<<"base_url">>, Old)),
+        Changed = Cipher =/= null orelse (Url =/= null andalso Url =/= maps:get(<<"base_url">>, Old))
+            orelse (maps:is_key(<<"protocol">>, Data)
+                andalso Protocol =/= maps:get(<<"protocol">>, Old, <<"openai_compatible">>)),
         command(Conn, "UPDATE gatewong.channels SET name = coalesce($2, name),
-            base_url = coalesce($3, base_url), billing_mode = coalesce($4, billing_mode),
+            protocol = $9, base_url = coalesce($3, base_url), billing_mode = coalesce($4, billing_mode),
             secret_ciphertext = coalesce($5, secret_ciphertext), secret_nonce = coalesce($6, secret_nonce),
             secret_key_version = coalesce($7, secret_key_version),
             config_version = config_version + CASE WHEN $8::boolean THEN 1 ELSE 0 END,
@@ -290,7 +293,7 @@ change(edit_channel, Id, Data, Actor) ->
             tested_at = CASE WHEN $8 THEN NULL ELSE tested_at END,
             probe_error = CASE WHEN $8 THEN NULL ELSE probe_error END,
             status = CASE WHEN $8 AND status = 'active' THEN 'pending' ELSE status END
-            WHERE id = $1", [Id, Name, Url, Billing, Cipher, Nonce, Version, Changed]),
+            WHERE id = $1", [Id, Name, Url, Billing, Cipher, Nonce, Version, Changed, Protocol]),
         (channel(Conn, Id))#{<<"previous">> => Old}
     end);
 change(activate_channel, Id, _, Actor) ->
@@ -387,13 +390,14 @@ change(disable_alias, Id, _, Actor) ->
     end).
 
 probe(Id, Actor) ->
-    [{Url, Cipher, Nonce, KeyVersion, ConfigVersion, Generation}] = transaction(fun(Conn) ->
+    [{Url, Cipher, Nonce, KeyVersion, ConfigVersion, Generation, Protocol}] = transaction(fun(Conn) ->
         Sql = "UPDATE gatewong.channels SET probe_generation = probe_generation + 1 WHERE id = $1
-            RETURNING base_url, secret_ciphertext, secret_nonce, secret_key_version, config_version, probe_generation",
+            RETURNING base_url, secret_ciphertext, secret_nonce, secret_key_version, config_version,
+                      probe_generation, protocol",
         one_check(rows(epgsql:equery(Conn, Sql, [Id])))
     end),
     Started = erlang:monotonic_time(millisecond),
-    Failure = check_upstream(Id, Url, Cipher, Nonce, KeyVersion),
+    Failure = check_upstream(Id, Url, Cipher, Nonce, KeyVersion, Protocol),
     Latency = erlang:monotonic_time(millisecond) - Started,
     mutation(test_channel, Id, Actor, true, fun(Conn) ->
         require_change(Conn, "UPDATE gatewong.channels SET tested_at = now(), probe_error = $4, probe_until = NULL,
@@ -407,9 +411,9 @@ probe(Id, Actor) ->
           <<"channel">> => channel(Conn, Id)}
     end).
 
-check_upstream(Id, Url, Cipher, Nonce, KeyVersion) ->
+check_upstream(Id, Url, Cipher, Nonce, KeyVersion, Protocol) ->
     probe_error(case gw_upstream:decrypt(Id, Cipher, Nonce, KeyVersion) of
-        {ok, Secret} -> gw_upstream:probe(Url, Secret);
+        {ok, Secret} -> gw_upstream:probe(Url, Secret, Protocol);
         Error -> Error
     end).
 
@@ -493,10 +497,9 @@ optional(Key, Data, Validate) ->
     case maps:find(Key, Data) of {ok, Value} -> Validate(Value); error -> null end.
 
 validate_protocol(Data) ->
-    case maps:get(<<"protocol">>, Data, <<"openai_compatible">>) of
-        <<"openai_compatible">> -> ok;
-        _ -> fail(unsupported_protocol)
-    end.
+    Protocol = maps:get(<<"protocol">>, Data, <<"openai_compatible">>),
+    true = lists:member(Protocol, gw_provider:protocols()) orelse fail(unsupported_protocol),
+    Protocol.
 
 billing(<<"metered">>) -> <<"metered">>;
 billing(<<"subscription">>) -> <<"subscription">>;

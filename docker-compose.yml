@@ -21,5 +21,6 @@ services:
       - ./priv/migrations/010_operations.sql:/docker-entrypoint-initdb.d/010_operations.sql:ro
       - ./priv/migrations/011_jobs.sql:/docker-entrypoint-initdb.d/011_jobs.sql:ro
       - ./priv/migrations/012_recovery.sql:/docker-entrypoint-initdb.d/012_recovery.sql:ro
+      - ./priv/migrations/013_protocols.sql:/docker-entrypoint-initdb.d/013_protocols.sql:ro
 volumes:
   postgres_data:

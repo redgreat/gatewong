@@ -30,3 +30,15 @@ jobs:
           sudo apt-get install -y postgresql-16
           PG_BIN=/usr/lib/postgresql/16/bin ./script/test-pg.sh
       - run: rebar3 as prod release
+
+  reconcile:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: 4.14.x
+      - run: dune build
+        working-directory: tools/reconcile
+      - run: dune runtest
+        working-directory: tools/reconcile

@@ -172,3 +172,22 @@ P10 数据库先应用 `priv/migrations/011_jobs.sql`，再启动新版。运行
 - 修复任务领取后按尝试锁逐条处理：先按中断收尾孤儿尝试并写 `NO_USAGE` 费用，再把账单行追加为冲正、调整预算并关闭残留尝试，最后写 `repair_attempt` 审计。同一尝试的重复处理幂等，不会二次累计。
 - 跨日收尾和账单冲正会重新排队计算原请求日期：`correction_report` 在插入冲正时触发，`late_attempt_report` 在尝试首次写入 `finished_at` 时触发，两者都按请求开始时间所在的上海自然日判断，只有早于当日才重排日报，内容未变时保留生成时间。
 - `script/test-pg.sh` 覆盖孤儿尝试收尾、账单导入的幂等与冲突、冲正后的预算调整，以及跨日日报重排。
+
+## P13 供应商原生协议
+
+渠道的 `protocol` 决定上游线格式，网关对调用方始终只暴露 Chat Completions。`priv/migrations/013_protocols.sql` 把 protocol 白名单扩展到 `openai_compatible`、`openai_responses`、`anthropic_messages` 和 `gemini`，并给 attempts 增加 `upstream_request_id`。
+
+- 适配器位于 `src/providers/gw_provider_*.erl`，实现 `gw_provider` behaviour：`encode/3` 把 Chat Completions 请求翻译成供应商的路径、请求体和鉴权头，`decode/2` 把非流式响应翻回 Chat Completions，`event/2` 把 SSE 事件翻成 Chat Completions 事件，`{stop, Events}` 表示供应商已结束流。
+- 调用方传入但供应商无法表达的字段（例如 Responses 的 `stop`、`seed` 和惩罚项）返回 400 `unsupported_parameter`，不静默丢弃；该错误不计入熔断。
+- Anthropic 的 system/developer 消息合并为顶层 `system`，未提供 `max_tokens` 时按 4096 兜底；Gemini 的模型放在路径里，system 消息变成 `systemInstruction`，每个分片都带累计 usageMetadata。
+- 渠道探测按协议走各自的 `/models` 路径和鉴权头；`base_url` 已带版本段时不会重复拼接。
+- 每次尝试把供应商响应头里的请求号记入 `attempts.upstream_request_id`，供离线对账使用。
+- `rebar3 eunit` 覆盖四个适配器的编码、解码和事件翻译；`script/test-pg.sh` 用模拟上游验证一条 Anthropic 渠道的流式与非流式调用。
+
+## 离线对账工具
+
+`tools/reconcile` 是独立的 OCaml/dune CLI，只在开发机运行，不进入运行镜像，也不连接生产库。它读取脱敏的渠道账单 CSV 和网关成本 JSONL，按渠道、币种和上游请求号匹配，输出漏单、重复、金额差异和无法匹配项；缺少请求号时只做账期汇总。金额按 10^8 定点整数处理，输入不含密钥、提示词或口令。
+
+- 账单 CSV 表头为 `channel,currency,request_ref,amount`，`request_ref` 可为空；成本 JSONL 每行一个对象，含 `channel`、`currency`、`request_ref`、`amount`、`day`，可选 `request_id` 和 `seq`。
+- `dune exec reconcile -- --statement statement.csv --gateway costs.jsonl`，退出码 0 表示无差异，1 表示发现差异，2 表示用法或解析错误；`--json` 输出结构化结果。
+- `dune runtest` 覆盖定点解析、匹配器和端到端样例；CI 独立运行，不依赖 Erlang 工具链。

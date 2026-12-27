@@ -1,0 +1,3 @@
+{"channel":"acme","currency":"USD","request_ref":"req-001","amount":"0.01000000","day":"2024-03-01","request_id":"r-1","seq":1}
+{"channel":"acme","currency":"USD","request_ref":null,"amount":"0.05000000","day":"2024-03-01"}
+{"channel":"acme","currency":"USD","request_ref":null,"amount":"0.05000000","day":"2024-03-02"}

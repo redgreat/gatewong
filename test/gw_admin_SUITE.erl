@@ -118,6 +118,7 @@ catalog_lifecycle(Config) ->
     Dispatch = cowboy_router:compile([{'_', [
         {"/v1/models", ?MODULE, models},
         {"/v1/chat/completions", ?MODULE, {chat, self()}},
+        {"/v1/messages", ?MODULE, {anthropic, self()}},
         {"/redirect/v1/models", ?MODULE, redirect},
         {"/slow/v1/models", ?MODULE, {slow, self()}}
     ]}]),
@@ -199,6 +200,7 @@ verify_catalog(Config, Origin) ->
     verify_limits(Config, Auth, Alias),
     verify_recovery(Config,Auth,Alias,Channel),
     verify_chat(Config, LiveToken, Auth),
+    verify_native(Config, Origin, Auth),
     % Start the multi-channel scenario with a new credential generation.
     {200, _, _} = call(patch, Path, Auth, #{secret => <<"test-channel-key">>}, Config),
     {200, _, #{<<"ok">> := true}} = call(post, Path ++ "/test", Auth, #{}, Config),
@@ -303,13 +305,40 @@ init(Req, redirect) ->
     Reply = cowboy_req:reply(302, #{<<"location">> => <<"/v1/models">>}, Req),
     {ok, Reply, redirect};
 init(Req, models) ->
-    Status = case cowboy_req:header(<<"authorization">>, Req) of
-        <<"Bearer test-channel-key">> -> application:get_env(gatewong, mock_probe_code, 200);
-        <<"Bearer test-channel-key-rotated">> -> 200;
+    Status = case {cowboy_req:header(<<"authorization">>, Req), cowboy_req:header(<<"x-api-key">>, Req)} of
+        {<<"Bearer test-channel-key">>, _} -> application:get_env(gatewong, mock_probe_code, 200);
+        {_, <<"test-channel-key">>} -> 200;
+        {<<"Bearer test-channel-key-rotated">>, _} -> 200;
         _ -> 401
     end,
     Reply = cowboy_req:reply(Status, #{<<"content-type">> => <<"application/json">>}, <<"{\"data\":[]}">>, Req),
-    {ok, Reply, models}.
+    {ok, Reply, models};
+
+%% Anthropic Messages: the credential travels in x-api-key, and the stream uses
+%% event/data frames with message_start, content_block_delta and message_stop.
+init(Req, {anthropic, Parent}) ->
+    <<"test-channel-key">> = cowboy_req:header(<<"x-api-key">>, Req),
+    {ok, Body, Req1} = cowboy_req:read_body(Req),
+    #{<<"model">> := Model, <<"messages">> := [#{<<"content">> := Text}], <<"stream">> := Stream} =
+        json:decode(Body),
+    Parent ! {anthropic_hit, Model, Text},
+    Reply = case Stream of
+        true ->
+            R = cowboy_req:stream_reply(200, #{<<"content-type">> => <<"text/event-stream">>}, Req1),
+            cowboy_req:stream_body(<<"event: message_start\ndata: {\"type\":\"message_start\","
+                "\"message\":{\"usage\":{\"input_tokens\":3}}}\n\n">>, nofin, R),
+            cowboy_req:stream_body([<<"data: {\"type\":\"content_block_delta\",\"delta\":"
+                "{\"type\":\"text_delta\",\"text\":\"">>, <<"你好"/utf8>>, <<"\"}}\n\n">>], nofin, R),
+            cowboy_req:stream_body(<<"data: {\"type\":\"message_delta\",\"usage\":"
+                "{\"output_tokens\":2}}\n\n">>, nofin, R),
+            cowboy_req:stream_body(<<"data: {\"type\":\"message_stop\"}\n\n">>, fin, R);
+        false ->
+            cowboy_req:reply(200, #{<<"content-type">> => <<"application/json">>},
+                json:encode(#{<<"id">> => <<"msg_1">>, <<"stop_reason">> => <<"end_turn">>,
+                              <<"content">> => [#{<<"type">> => <<"text">>, <<"text">> => <<"你好"/utf8>>} ],
+                              <<"usage">> => #{<<"input_tokens">> => 3, <<"output_tokens">> => 2}}), Req1)
+    end,
+    {ok, Reply, anthropic}.
 
 verify_keys(Config, Auth, Alias) ->
     {200, _, [#{<<"id">> := Owner}]} = call(get, "users?q=alice", Auth, #{}, Config),
@@ -402,6 +431,40 @@ verify_chat(Config, Token, Auth) ->
     {200, _, Broken} = chat(Config, Token, <<"broken">>, <<"code-fast">>),
     ?assertEqual(nomatch, binary:match(Broken, <<"[DONE]">>)),
     ?assertNotEqual(nomatch, binary:match(Broken, <<"stream_interrupted">>)).
+
+%% A native-protocol channel: the gateway translates Chat Completions to the
+%% vendor wire format and back, so the caller sees the same contract.
+verify_native(Config, Origin, Auth) ->
+    {200, _, [#{<<"id">> := Owner}]} = call(get, "users?q=alice", Auth, #{}, Config),
+    {201, _, #{<<"id">> := Provider}} = call(post, "providers", Auth, #{name => <<"Anthropic mock">>}, Config),
+    ChannelData = #{provider_id => Provider, name => <<"Anthropic channel">>, base_url => Origin,
+                    protocol => <<"anthropic_messages">>, secret => <<"test-channel-key">>},
+    {201, _, #{<<"id">> := Channel, <<"status">> := <<"pending">>}} =
+        call(post, "channels", Auth, ChannelData, Config),
+    Path = "channels/" ++ binary_to_list(Channel),
+    {200, _, #{<<"ok">> := true}} = call(post, Path ++ "/test", Auth, #{}, Config),
+    {200, _, #{<<"status">> := <<"active">>}} = call(post, Path ++ "/activate", Auth, #{}, Config),
+    {201, _, #{<<"id">> := Model}} = call(post, Path ++ "/models", Auth,
+        #{upstream_model => <<"claude-sonnet">>}, Config),
+    {201, _, #{<<"id">> := Alias}} = call(post, "aliases", Auth, #{name => <<"claude-fast">>}, Config),
+    AliasPath = "aliases/" ++ binary_to_list(Alias),
+    {200, _, _} = call(put, AliasPath ++ "/routes", Auth,
+        #{routes => [#{channel_model_id => Model, priority => 0, weight => 1}]}, Config),
+    {200, _, #{<<"revision">> := 1}} = call(post, AliasPath ++ "/publish", Auth, #{}, Config),
+    wait_catalog(fun(#{<<"claude-fast">> := _}) -> true; (_) -> false end, 40),
+    {201, _, #{<<"key">> := Token}} = call(post, "keys", Auth,
+        #{owner_id => Owner, project => <<"native">>, alias_ids => [Alias]}, Config),
+    {200, _, Body} = chat(Config, Token, <<"plain">>, <<"claude-fast">>),
+    #{<<"model">> := <<"claude-fast">>} = json:decode(Body),
+    {200, _, Stream} = chat(Config, Token, <<"stream">>, <<"claude-fast">>),
+    ?assertNotEqual(nomatch, binary:match(Stream, <<228,189,160>>)),
+    ?assertNotEqual(nomatch, binary:match(Stream, <<"data: [DONE]">>)),
+    %% Later assertions expect the catalog to hold no published aliases and no
+    %% active channels, so the scheduled probe set stays empty.
+    {200, _, #{<<"published">> := false}} = call(post, AliasPath ++ "/disable", Auth, #{}, Config),
+    wait_catalog(fun(A) -> not maps:is_key(<<"claude-fast">>, A) end, 40),
+    {200, _, #{<<"status">> := <<"disabled">>}} = call(post, Path ++ "/disable", Auth, #{}, Config),
+    ok.
 
 chat(Config, Token, Text, Model) ->
     [Root | _] = string:split(proplists:get_value(url, Config), "/api/admin/"),

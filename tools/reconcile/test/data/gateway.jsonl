@@ -1,0 +1,6 @@
+{"channel":"acme","currency":"USD","request_ref":"req-001","amount":"0.01000000","day":"2024-03-01","request_id":"r-1","seq":1}
+{"channel":"acme","currency":"USD","request_ref":"req-002","amount":"0.03000000","day":"2024-03-01","request_id":"r-2","seq":1}
+{"channel":"gamma","currency":"USD","request_ref":"req-009","amount":"0.05000000","day":"2024-03-02","request_id":"r-9","seq":2}
+{"channel":"acme","currency":"USD","request_ref":null,"amount":"0.10000000","day":"2024-03-01"}
+{"channel":"beta","currency":"EUR","request_ref":"","amount":"0.25000000","day":"2024-03-03"}
+{"channel":"delta","currency":"USD","request_ref":null,"amount":"0.07000000","day":"2024-03-04"}

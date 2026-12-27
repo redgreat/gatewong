@@ -101,14 +101,14 @@ perform(#{kind:= <<"daily">>, tenant:=Tenant, day:=Day}) ->
     {ok,_,[{Summary}]} = gw_db:query(["SELECT row_to_json(t)::text FROM (",Sql,") t"], Params),
     {daily, Summary};
 perform(#{kind:= <<"probe">>, id:=Id, version:=Version,tenant:=Tenant,key:=Key,token:=Token}) ->
-    Sql = "SELECT base_url,secret_ciphertext,secret_nonce,secret_key_version,probe_generation
+    Sql = "SELECT base_url,secret_ciphertext,secret_nonce,secret_key_version,probe_generation,protocol
         FROM gatewong.channels WHERE id=$1 AND config_version=$2 AND verified_version=$2 AND status='active'
           AND EXISTS (SELECT 1 FROM gatewong.jobs WHERE tenant_id=$3 AND job_key=$4
                       AND lease_token=$5 AND lease_until>now())",
     case gw_db:query(Sql, [Id,Version,Tenant,Key,Token]) of
         {ok,_,[]} -> skipped;
-        {ok,_,[{Url,Cipher,Nonce,KeyVersion,Generation}]} ->
-            {probe, Generation, gw_catalog:check_upstream(Id,Url,Cipher,Nonce,KeyVersion)};
+        {ok,_,[{Url,Cipher,Nonce,KeyVersion,Generation,Protocol}]} ->
+            {probe, Generation, gw_catalog:check_upstream(Id,Url,Cipher,Nonce,KeyVersion,Protocol)};
         _ -> {error, <<"unavailable">>}
     end.
 
