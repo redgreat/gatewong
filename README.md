@@ -182,7 +182,7 @@ P10 数据库先应用 `priv/migrations/011_jobs.sql`，再启动新版。运行
 - Anthropic 的 system/developer 消息合并为顶层 `system`，未提供 `max_tokens` 时按 4096 兜底；Gemini 的模型放在路径里，system 消息变成 `systemInstruction`，每个分片都带累计 usageMetadata。
 - 渠道探测按协议走各自的 `/models` 路径和鉴权头；`base_url` 已带版本段时不会重复拼接。
 - 每次尝试把供应商响应头里的请求号记入 `attempts.upstream_request_id`，供离线对账使用。
-- `rebar3 eunit` 覆盖四个适配器的编码、解码和事件翻译；`script/test-pg.sh` 用模拟上游验证一条 Anthropic 渠道的流式与非流式调用。
+- `rebar3 eunit` 覆盖四个适配器的编码、解码和事件翻译；`script/test-pg.sh` 用模拟上游分别验证 Anthropic Messages、OpenAI Responses 和 Gemini 三条渠道的流式与非流式调用。
 
 ## 离线对账工具
 

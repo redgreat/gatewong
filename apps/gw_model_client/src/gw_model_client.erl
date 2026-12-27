@@ -1,16 +1,16 @@
 -module(gw_model_client).
--export([chat/6, next/1]).
+-export([chat/7, next/1]).
 
 %% Caller owns the Gun connection. Pull one batch at a time for backpressure.
 %% Auth carries the protocol-specific credential headers; the response headers
 %% come back so the pipeline can read the vendor's request number.
-chat(Conn, Host, Path, Auth, Payload, Deadline) ->
+chat(Conn, Host, Path, Auth, Payload, Stream, Deadline) ->
     Headers = [{<<"host">>, Host}, {<<"content-type">>, <<"application/json">>} | Auth],
     case gun:await_up(Conn, min(5000, remaining(Deadline))) of
         {ok, _} ->
             case remaining(Deadline) of
                 0 -> {error, timeout};
-                _ -> send_chat(Conn, Path, Headers, Payload, maps:get(<<"stream">>, Payload, false), Deadline)
+                _ -> send_chat(Conn, Path, Headers, Payload, Stream, Deadline)
             end;
         _ -> {error, connection_failed}
     end.

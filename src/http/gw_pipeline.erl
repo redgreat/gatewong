@@ -210,7 +210,8 @@ forward(Req, Call, Url, Secret, Payload, Deadline) ->
                     maps:get(guard, Call) ! {connection, Conn},
                     try
                         Path = gw_upstream:endpoint(Base, Provider:version(), Resource),
-                        case gw_model_client:chat(Conn, Host, Path, Auth, Body, Deadline) of
+                        case gw_model_client:chat(Conn, Host, Path, Auth, Body,
+                                                  maps:get(<<"stream">>, Payload, false), Deadline) of
                             {error, connection_failed} = Error -> Error;
                             {error, _, _, _} = Error -> Error;
                             Result -> respond(Result, Call, Req)
