@@ -1,7 +1,7 @@
 # gatewong
 网关王
 
-[自用 AI 网关架构设计](doc/architecture.md)
+[自用 AI 网关架构设计](doc/architecture.md) · [开发规范](doc/开发规范.md) · [AGENTS.md](AGENTS.md)
 
 ## 可选的 PostgreSQL 结构检查工具
 
