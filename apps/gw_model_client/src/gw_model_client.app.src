@@ -1,0 +1,6 @@
+{application, gw_model_client, [
+    {description, "OpenAI-compatible Chat Completions over Gun"},
+    {vsn, "0.1.0"},
+    {applications, [kernel, stdlib, gun]},
+    {modules, []}
+]}.

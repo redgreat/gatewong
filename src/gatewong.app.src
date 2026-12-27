@@ -1,0 +1,8 @@
+{application, gatewong, [
+    {description, "GateWong AI gateway"},
+    {vsn, "0.1.0"},
+    {modules, []},
+    {registered, [gatewong_sup, gw_db_pool, gw_snapshot]},
+    {applications, [kernel, stdlib, crypto, ssl, cowboy, gun, gw_model_client, epgsql, poolboy]},
+    {mod, {gatewong_app, []}}
+]}.

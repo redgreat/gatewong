@@ -1,0 +1,6 @@
+.git
+.DS_Store
+_build
+web/node_modules
+web/dist
+priv/static

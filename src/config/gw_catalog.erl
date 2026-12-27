@@ -1,0 +1,669 @@
+-module(gw_catalog).
+-export([read/2, write/4, check_upstream/5]).
+
+read(Action, Id) ->
+    protect(fun() -> read_data(Action, Id) end).
+
+write(Action, Id, Data, Actor) ->
+    protect(fun() ->
+        case Action of
+            test_channel -> probe(Id, Actor);
+            _ -> change(Action, Id, Data, Actor)
+        end
+    end).
+
+protect(Fun) ->
+    try {ok, Fun()}
+    catch throw:{catalog, Reason} -> {error, Reason}
+    end.
+
+read_data(users, Query) when is_binary(Query), byte_size(Query) =< 200 ->
+    {Tenant, Schema} = identity(),
+    list(["SELECT id, loginname, username FROM ", Schema, ".eadm_user
+           WHERE tenantid = $1 AND NOT deleted AND userstatus = 0
+           AND (strpos(lower(loginname),lower($2)) > 0 OR strpos(lower(username),lower($2)) > 0)
+           ORDER BY loginname, id LIMIT 30"], [Tenant, Query]);
+read_data(users, _) -> fail(invalid_payload);
+read_data(keys, _) ->
+    {Tenant, _} = identity(),
+    list("SELECT * FROM gatewong.key_details WHERE tenant_id = $1 ORDER BY created_at DESC", [Tenant]);
+read_data(key, Id) ->
+    {Tenant, _} = identity(),
+    one(list("SELECT * FROM gatewong.key_details WHERE tenant_id = $1 AND id = $2", [Tenant, Id]));
+read_data(limits, Id) ->
+    read_data(key, Id),
+    case list("SELECT rpm,tpm,concurrency FROM gatewong.key_limits WHERE key_id=$1", [Id]) of
+        [] -> #{rpm => 0, tpm => 0, concurrency => 0};
+        [Limits] -> Limits
+    end;
+read_data(budgets, Id) ->
+    read_data(key, Id),
+    list("SELECT * FROM gatewong.budget_status WHERE key_id=$1 ORDER BY currency", [Id]);
+read_data(policies, _) ->
+    list("SELECT * FROM gatewong.price_policies ORDER BY name", []);
+read_data(versions, Id) ->
+    list("SELECT v.*, (SELECT jsonb_agg(p.rates || (to_jsonb(p) - 'rates' - 'version_id')
+          ORDER BY day_type,start_min) FROM gatewong.price_periods p WHERE p.version_id=v.id) periods
+          FROM gatewong.price_versions v WHERE v.policy_id=$1 ORDER BY version DESC", [Id]);
+read_data(jobs, Status) ->
+    {Tenant, _} = identity(),
+    lists:member(Status, [null,<<"failed">>,<<"running">>,<<"queued">>,<<"done">>]) orelse fail(invalid_payload),
+    list("SELECT job_key,kind,channel_id,report_day,state,attempts,run_at,lease_until,last_error,finished_at
+          FROM gatewong.jobs WHERE tenant_id=$1 AND ($2::text IS NULL OR state=$2)
+          ORDER BY coalesce(finished_at,run_at) DESC,job_key LIMIT 100", [Tenant,Status]);
+read_data(daily_reports, _) ->
+    {Tenant, _} = identity(),
+    list("SELECT d.report_day,d.generated_at,d.summary,j.state AS job_state
+          FROM gatewong.daily_reports d JOIN gatewong.jobs j ON j.tenant_id=d.tenant_id
+          AND j.job_key='daily:'||to_char(d.report_day,'YYYY-MM-DD')
+          WHERE d.tenant_id=$1 ORDER BY d.report_day DESC LIMIT 31", [Tenant]);
+read_data(reconciliation, _) ->
+    {Tenant, _} = identity(),
+    list("SELECT * FROM gatewong.reconciliation WHERE tenant_id=$1
+          ORDER BY corrected_at DESC NULLS FIRST,started_at,request_id,seq LIMIT 200", [Tenant]);
+read_data(Action, Query) when Action =:= overview; Action =:= requests;
+                              Action =:= cost_summary; Action =:= request_detail ->
+    {Tenant, _} = identity(),
+    {Sql, Params} = gw_reports:query(Action, Tenant, Query),
+    one(list(Sql, Params));
+read_data(costs, _) ->
+    {Tenant, _} = identity(),
+    list("SELECT d.* FROM gatewong.reviewed_costs d JOIN gatewong.api_keys k ON k.id=d.key_id
+          WHERE k.tenant_id=$1 ORDER BY d.started_at DESC,d.seq,d.kind LIMIT 200", [Tenant]);
+read_data(request_costs, Id) ->
+    {Tenant, _} = identity(),
+    list("SELECT d.* FROM gatewong.reviewed_costs d JOIN gatewong.api_keys k ON k.id=d.key_id
+          WHERE request_id=$1 AND k.tenant_id=$2 ORDER BY seq,d.kind", [Id,Tenant]);
+read_data(providers, _) ->
+    list("SELECT * FROM gatewong.providers ORDER BY name", []);
+read_data(channels, _) ->
+    list("SELECT * FROM gatewong.channel_details ORDER BY name, id", []);
+read_data(channel, Id) ->
+    one(list("SELECT * FROM gatewong.channel_details WHERE id = $1", [Id]));
+read_data(models, Id) ->
+    read_data(channel, Id),
+    list("SELECT * FROM gatewong.channel_models WHERE channel_id = $1 ORDER BY upstream_model", [Id]);
+read_data(references, Id) ->
+    read_data(channel, Id),
+    list("SELECT DISTINCT alias_id, name, current_revision FROM gatewong.live_candidates
+          WHERE channel_id = $1 ORDER BY name", [Id]);
+read_data(aliases, _) ->
+    list("SELECT * FROM gatewong.aliases ORDER BY name", []);
+read_data(alias, Id) ->
+    one(list("SELECT * FROM gatewong.aliases WHERE id = $1", [Id]));
+read_data(routes, Id) ->
+    read_data(alias, Id),
+    list("SELECT * FROM gatewong.draft_candidates WHERE alias_id = $1
+          ORDER BY priority, channel_model_id", [Id]);
+read_data(revisions, Id) ->
+    read_data(alias, Id),
+    list("SELECT * FROM gatewong.alias_revisions WHERE alias_id = $1 ORDER BY revision DESC", [Id]);
+read_data(simulate, Id) ->
+    read_data(alias, Id),
+    Routes = list("SELECT d.*,c.config_version FROM gatewong.draft_candidates d
+                   JOIN gatewong.channels c ON c.id=d.channel_id WHERE alias_id=$1", [Id]),
+    {Ready, Excluded} = lists:partition(fun(R) -> maps:get(<<"eligible">>, R) end,
+                                        [simulation(R) || R <- Routes]),
+    gw_selector:order(Ready) ++ Excluded.
+
+simulation(Route) ->
+    case eligible(Route) of
+        true ->
+            case gw_breaker:available(Route) of
+                true -> Route#{<<"eligible">> => true};
+                false -> Route#{<<"eligible">> => false, <<"excluded_reason">> => <<"circuit_open">>}
+            end;
+        false -> Route#{<<"eligible">> => false,
+                        <<"excluded_reason">> => maps:get(<<"status">>, Route)}
+    end.
+
+eligible(#{<<"status">> := <<"active">>, <<"verified">> := true}) -> true;
+eligible(_) -> false.
+
+list(Sql, Params) ->
+    Wrapped = ["SELECT row_to_json(item)::text FROM (", Sql, ") AS item"],
+    [json:decode(Json) || {Json} <- rows(gw_db:query(Wrapped, Params))].
+
+one([Item]) -> Item;
+one([]) -> fail(not_found).
+
+change(new_key, _, Data, Actor) ->
+    {Tenant, Schema} = identity(),
+    Owner = field(<<"owner_id">>, Data, 12),
+    Project = field(<<"project">>, Data, 100),
+    Expiry = expiry(maps:get(<<"expires_at">>, Data, null)),
+    Id = id(),
+    {Token, Prefix, Digest} = credential(),
+    Info = mutation(new_key, Id, Actor, false, fun(Conn) ->
+        validate_owner(Conn, Tenant, Schema, Owner),
+        require_change(Conn, "INSERT INTO gatewong.api_keys
+            (id, tenant_id, owner_id, project, prefix, digest, expires_at)
+            SELECT $1,$2,$3,$4,$5,$6,$7::text::timestamptz
+            WHERE $7 IS NULL OR $7::text::timestamptz > now()",
+            [Id, Tenant, Owner, Project, Prefix, Digest, Expiry], invalid_expiry),
+        set_grants(Conn, Id, Data),
+        key_info(Conn, Tenant, Id)
+    end),
+    Info#{<<"key">> => Token};
+change(rotate_key, Id, _, Actor) ->
+    {Tenant, Schema} = identity(),
+    {Token, Prefix, Digest} = credential(),
+    Info = mutation(rotate_key, Id, Actor, false, fun(Conn) ->
+        Old = active_key(Conn, Tenant, Id),
+        validate_owner(Conn, Tenant, Schema, maps:get(<<"owner_id">>, Old)),
+        command(Conn, "UPDATE gatewong.api_keys SET prefix = $2, digest = $3 WHERE id = $1",
+                [Id, Prefix, Digest]),
+        (key_info(Conn, Tenant, Id))#{<<"previous_prefix">> => maps:get(<<"prefix">>, Old)}
+    end),
+    Info#{<<"key">> => Token};
+change(revoke_key, Id, _, Actor) ->
+    {Tenant, _} = identity(),
+    mutation(revoke_key, Id, Actor, false, fun(Conn) ->
+        command(Conn, "UPDATE gatewong.api_keys SET revoked_at = coalesce(revoked_at, now())
+                       WHERE tenant_id = $1 AND id = $2", [Tenant, Id]),
+        key_info(Conn, Tenant, Id)
+    end);
+change(key_aliases, Id, Data, Actor) ->
+    {Tenant, _} = identity(),
+    mutation(key_aliases, Id, Actor, false, fun(Conn) ->
+        Old = active_key(Conn, Tenant, Id),
+        set_grants(Conn, Id, Data),
+        (key_info(Conn, Tenant, Id))#{<<"previous_alias_ids">> => maps:get(<<"alias_ids">>, Old)}
+    end);
+change(token_bounds, Id, Data, Actor) ->
+    Fields = [<<"input_token_bound">>, <<"output_token_bound">>],
+    Bounds = maps:with(Fields, Data),
+    validate_bounds(Bounds),
+    mutation(token_bounds, Id, Actor, false, fun(Conn) ->
+        Old = one(query_json(Conn, "SELECT capabilities FROM gatewong.channel_models WHERE id=$1", [Id])),
+        command(Conn, "UPDATE gatewong.channel_models SET capabilities =
+            (capabilities - 'input_token_bound' - 'output_token_bound') || $2::text::jsonb WHERE id=$1",
+            [Id,json:encode(Bounds)]),
+        #{id => Id, previous => maps:with(Fields, maps:get(<<"capabilities">>, Old)), bounds => Bounds}
+    end);
+change(set_limits, Id, Data, Actor) ->
+    {Tenant, _} = identity(),
+    Values = [maps:get(Key, Data, invalid) || Key <- [<<"rpm">>, <<"tpm">>, <<"concurrency">>]],
+    lists:all(fun(V) -> is_integer(V) andalso V >= 0 andalso V =< 2147483647 end, Values)
+        orelse fail(invalid_limits),
+    mutation(set_limits, Id, Actor, false, fun(Conn) ->
+        active_key(Conn, Tenant, Id),
+        row(Conn, "INSERT INTO gatewong.key_limits VALUES ($1,$2,$3,$4)
+            ON CONFLICT(key_id) DO UPDATE SET rpm=$2,tpm=$3,concurrency=$4 RETURNING *", [Id | Values])
+    end);
+change(set_budget, Id, Data, Actor) ->
+    {Tenant, _} = identity(),
+    Currency = field(<<"currency">>, Data, 3),
+    Mode = field(<<"mode">>, Data, 4),
+    Ceiling = field(<<"ceiling">>, Data, 29),
+    lists:member(Mode, [<<"hard">>, <<"soft">>, <<"off">>]) orelse fail(invalid_budget),
+    re:run(Currency, <<"^[A-Z]{3}$">>, [{capture,none}]) =:= match orelse fail(invalid_currency),
+    re:run(Ceiling, <<"^[0-9]{1,20}([.][0-9]{1,8})?$">>, [{capture,none}]) =:= match orelse fail(invalid_budget),
+    mutation(set_budget, Id, Actor, false, fun(Conn) ->
+        active_key(Conn, Tenant, Id),
+        command(Conn, "INSERT INTO gatewong.budget_rules VALUES ($1,$2,$3,$4::text::numeric)
+            ON CONFLICT(key_id,currency) DO UPDATE SET mode=$3,ceiling=excluded.ceiling",
+            [Id,Currency,Mode,Ceiling]),
+        one(query_json(Conn, "SELECT * FROM gatewong.budget_status WHERE key_id=$1 AND currency=$2", [Id,Currency]))
+    end);
+change(new_policy, _, Data, Actor) ->
+    Id = id(),
+    Name = field(<<"name">>, Data, 100),
+    mutation(new_policy, Id, Actor, false, fun(Conn) ->
+        row(Conn, "INSERT INTO gatewong.price_policies VALUES ($1,$2) RETURNING *", [Id,Name])
+    end);
+change(publish_price, Id, Data, Actor) ->
+    Periods = maps:get(<<"periods">>, Data, []),
+    gw_price:validate(Periods) =:= ok orelse fail(invalid_periods),
+    Currency = field(<<"currency">>, Data, 3),
+    re:run(Currency, <<"^[A-Z]{3}$">>, [{capture, none}]) =:= match orelse fail(invalid_currency),
+    Zone = text(maps:get(<<"timezone">>, Data, <<"Asia/Shanghai">>), 100),
+    Effective = expiry(maps:get(<<"effective_at">>, Data, null)),
+    mutation(publish_price, Id, Actor, false, fun(Conn) ->
+        case rows(epgsql:equery(Conn, "SELECT 1 FROM pg_timezone_names WHERE name=$1", [Zone])) of
+            [] -> fail(invalid_timezone);
+            _ -> ok
+        end,
+        Version = id(),
+        Info = row(Conn, "INSERT INTO gatewong.price_versions
+            SELECT $1,$2,coalesce(max(version),0)+1,coalesce($3::text::timestamptz,now()),$4,$5
+            FROM gatewong.price_versions WHERE policy_id=$2 RETURNING *",
+            [Version,Id,Effective,Currency,Zone]),
+        command(Conn, "INSERT INTO gatewong.price_periods
+            SELECT $1,p->>'day_type',(p->>'start_min')::integer,(p->>'end_min')::integer,
+                   p - 'day_type' - 'start_min' - 'end_min'
+            FROM jsonb_array_elements($2::text::jsonb) p", [Version,json:encode(Periods)]),
+        Info#{<<"periods">> => Periods}
+    end);
+change(Action, Id, #{<<"policy_id">> := Policy}, Actor)
+  when Action =:= purchase_policy; Action =:= reference_policy ->
+    Table = case Action of purchase_policy -> "channel_models"; reference_policy -> "aliases" end,
+    Policy =:= null orelse text(Policy, 32),
+    mutation(Action, Id, Actor, false, fun(Conn) ->
+        Old = one(query_json(Conn, ["SELECT price_policy_id FROM gatewong.",Table," WHERE id=$1"], [Id])),
+        command(Conn, ["UPDATE gatewong.",Table," SET price_policy_id=$2 WHERE id=$1"], [Id,Policy]),
+        #{id => Id, policy_id => Policy, previous => Old}
+    end);
+change(Action, _, _, _) when Action =:= purchase_policy; Action =:= reference_policy ->
+    fail(invalid_payload);
+change(new_provider, _, Data, Actor) ->
+    Name = field(<<"name">>, Data, 100),
+    Id = id(),
+    mutation(new_provider, Id, Actor, false, fun(Conn) ->
+        row(Conn, "INSERT INTO gatewong.providers VALUES ($1, $2) RETURNING *", [Id, Name])
+    end);
+change(new_channel, _, Data, Actor) ->
+    validate_protocol(Data),
+    Id = id(),
+    Provider = field(<<"provider_id">>, Data, 64),
+    Name = field(<<"name">>, Data, 100),
+    Url = unwrap(gw_upstream:base_url(maps:get(<<"base_url">>, Data, undefined))),
+    Billing = billing(maps:get(<<"billing_mode">>, Data, <<"metered">>)),
+    {ok, Cipher, Nonce, KeyVersion} = seal(Id, Data),
+    mutation(new_channel, Id, Actor, false, fun(Conn) ->
+        command(Conn, "INSERT INTO gatewong.channels
+            (id, provider_id, name, base_url, billing_mode, secret_ciphertext, secret_nonce, secret_key_version)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8)", [Id, Provider, Name, Url, Billing, Cipher, Nonce, KeyVersion]),
+        channel(Conn, Id)
+    end);
+change(edit_channel, Id, Data, Actor) ->
+    validate_protocol(Data),
+    Name = optional(<<"name">>, Data, fun(V) -> text(V, 100) end),
+    Url = optional(<<"base_url">>, Data, fun(V) -> unwrap(gw_upstream:base_url(V)) end),
+    Billing = optional(<<"billing_mode">>, Data, fun billing/1),
+    {Cipher, Nonce, Version} = case maps:is_key(<<"secret">>, Data) of
+        true ->
+            {ok, C, N, V} = seal(Id, Data),
+            {C, N, V};
+        false -> {null, null, null}
+    end,
+    mutation(edit_channel, Id, Actor, true, fun(Conn) ->
+        Old = channel(Conn, Id),
+        Changed = Cipher =/= null orelse (Url =/= null andalso Url =/= maps:get(<<"base_url">>, Old)),
+        command(Conn, "UPDATE gatewong.channels SET name = coalesce($2, name),
+            base_url = coalesce($3, base_url), billing_mode = coalesce($4, billing_mode),
+            secret_ciphertext = coalesce($5, secret_ciphertext), secret_nonce = coalesce($6, secret_nonce),
+            secret_key_version = coalesce($7, secret_key_version),
+            config_version = config_version + CASE WHEN $8::boolean THEN 1 ELSE 0 END,
+            verified_version = CASE WHEN $8 THEN NULL ELSE verified_version END,
+            probe_until = CASE WHEN $8 THEN NULL ELSE probe_until END,
+            tested_at = CASE WHEN $8 THEN NULL ELSE tested_at END,
+            probe_error = CASE WHEN $8 THEN NULL ELSE probe_error END,
+            status = CASE WHEN $8 AND status = 'active' THEN 'pending' ELSE status END
+            WHERE id = $1", [Id, Name, Url, Billing, Cipher, Nonce, Version, Changed]),
+        (channel(Conn, Id))#{<<"previous">> => Old}
+    end);
+change(activate_channel, Id, _, Actor) ->
+    mutation(activate_channel, Id, Actor, true, fun(Conn) ->
+        Old = channel(Conn, Id),
+        require_change(Conn, "UPDATE gatewong.channels SET status = 'active', ever_activated = true
+            WHERE id = $1 AND verified_version = config_version", [Id], channel_not_verified),
+        (channel(Conn, Id))#{<<"previous_status">> => maps:get(<<"status">>, Old)}
+    end);
+change(disable_channel, Id, _, Actor) ->
+    mutation(disable_channel, Id, Actor, true, fun(Conn) ->
+        Old = channel(Conn, Id),
+        Stranded = query_json(Conn, "SELECT DISTINCT a.name FROM gatewong.live_candidates a
+            WHERE a.channel_id = $1 AND a.available AND NOT EXISTS (
+                SELECT 1 FROM gatewong.live_candidates b
+                WHERE b.alias_id = a.alias_id AND b.channel_id <> $1 AND b.available)
+            ORDER BY a.name", [Id]),
+        case Stranded of [] -> ok; _ -> fail({channel_in_use, Stranded}) end,
+        command(Conn, "UPDATE gatewong.channels SET status = 'disabled', probe_until=NULL, probe_generation=probe_generation+1 WHERE id = $1", [Id]),
+        (channel(Conn, Id))#{<<"previous_status">> => maps:get(<<"status">>, Old)}
+    end);
+change(delete_channel, Id, _, Actor) ->
+    mutation(delete_channel, Id, Actor, false, fun(Conn) ->
+        Old = channel(Conn, Id),
+        require_change(Conn, "DELETE FROM gatewong.channels WHERE id = $1
+            AND status = 'pending' AND NOT ever_activated AND NOT EXISTS (
+                SELECT 1 FROM gatewong.routes r JOIN gatewong.channel_models m ON m.id = r.channel_model_id
+                WHERE m.channel_id = $1)", [Id], channel_not_deletable),
+        #{<<"id">> => Id, <<"previous">> => Old, <<"deleted">> => true}
+    end);
+change(new_model, Channel, Data, Actor) ->
+    Id = id(),
+    Model = field(<<"upstream_model">>, Data, 200),
+    Capabilities = maps:get(<<"capabilities">>, Data, #{}),
+    is_map(Capabilities) orelse fail(invalid_payload),
+    validate_bounds(Capabilities),
+    mutation(new_model, Id, Actor, false, fun(Conn) ->
+        channel(Conn, Channel),
+        row(Conn, "INSERT INTO gatewong.channel_models (id,channel_id,upstream_model,capabilities)
+            VALUES ($1,$2,$3,$4::text::jsonb) RETURNING *", [Id, Channel, Model, json:encode(Capabilities)])
+    end);
+change(new_alias, _, Data, Actor) ->
+    Id = id(),
+    Name = field(<<"name">>, Data, 100),
+    match = validate_alias(Name),
+    mutation(new_alias, Id, Actor, false, fun(Conn) ->
+        row(Conn, "INSERT INTO gatewong.aliases (id,name) VALUES ($1,$2) RETURNING *", [Id, Name])
+    end);
+change(replace_routes, Id, Data, Actor) ->
+    Routes = validate_routes(maps:get(<<"routes">>, Data, invalid)),
+    mutation(replace_routes, Id, Actor, false, fun(Conn) ->
+        alias(Conn, Id),
+        Previous = draft(Conn, Id),
+        command(Conn, "DELETE FROM gatewong.routes WHERE alias_id = $1", [Id]),
+        command(Conn, "INSERT INTO gatewong.routes (alias_id,channel_model_id,priority,weight)
+            SELECT $1, channel_model_id, priority, weight FROM jsonb_to_recordset($2::text::jsonb)
+            AS route(channel_model_id text, priority integer, weight integer)", [Id, json:encode(Routes)]),
+        #{<<"id">> => Id, <<"routes">> => draft(Conn, Id), <<"previous_routes">> => Previous}
+    end);
+change(Action, Id, Data, Actor) when Action =:= reconcile; Action =:= statement ->
+    reconcile(Action, Id, Data, Actor);
+change(Action, Id, Data, Actor) when Action =:= publish_alias; Action =:= rollback_alias ->
+    mutation(Action, Id, Actor, true, fun(Conn) ->
+        Old = alias(Conn, Id),
+        {Source, Candidates} = case Action of
+            publish_alias ->
+                {null, [maps:without([<<"alias_id">>, <<"status">>, <<"verified">>], R)
+                        || R <- draft(Conn, Id), eligible(R)]};
+            rollback_alias ->
+                Rev = positive(<<"revision">>, Data),
+                #{<<"candidates">> := Live} = one(query_json(Conn,
+                    "SELECT ARRAY(SELECT item FROM jsonb_array_elements(v.candidates)
+                         WITH ORDINALITY AS h(item,pos)
+                         JOIN gatewong.channels c ON c.id=item->>'channel_id'
+                         WHERE c.status='active' AND c.verified_version=c.config_version
+                         ORDER BY pos) AS candidates
+                     FROM gatewong.alias_revisions v WHERE alias_id=$1 AND revision=$2", [Id,Rev])),
+                {Rev, Live}
+        end,
+        Candidates =/= [] orelse fail(no_eligible_routes),
+        Revision = case maps:get(<<"current_revision">>, Old) of null -> 1; N -> N + 1 end,
+        New = row(Conn, "INSERT INTO gatewong.alias_revisions
+            (alias_id, revision, candidates, published_by, source_revision) VALUES ($1,$2,$3::text::jsonb,$4,$5) RETURNING *",
+            [Id, Revision, json:encode(Candidates), Actor, Source]),
+        command(Conn, "UPDATE gatewong.aliases SET current_revision = $2, published = true WHERE id = $1",
+            [Id, Revision]),
+        New#{<<"previous_revision">> => maps:get(<<"current_revision">>, Old)}
+    end);
+change(disable_alias, Id, _, Actor) ->
+    mutation(disable_alias, Id, Actor, true, fun(Conn) ->
+        Old = alias(Conn, Id),
+        command(Conn, "UPDATE gatewong.aliases SET published = false WHERE id = $1", [Id]),
+        (alias(Conn, Id))#{<<"previous_published">> => maps:get(<<"published">>, Old)}
+    end).
+
+probe(Id, Actor) ->
+    [{Url, Cipher, Nonce, KeyVersion, ConfigVersion, Generation}] = transaction(fun(Conn) ->
+        Sql = "UPDATE gatewong.channels SET probe_generation = probe_generation + 1 WHERE id = $1
+            RETURNING base_url, secret_ciphertext, secret_nonce, secret_key_version, config_version, probe_generation",
+        one_check(rows(epgsql:equery(Conn, Sql, [Id])))
+    end),
+    Started = erlang:monotonic_time(millisecond),
+    Failure = check_upstream(Id, Url, Cipher, Nonce, KeyVersion),
+    Latency = erlang:monotonic_time(millisecond) - Started,
+    mutation(test_channel, Id, Actor, true, fun(Conn) ->
+        require_change(Conn, "UPDATE gatewong.channels SET tested_at = now(), probe_error = $4, probe_until = NULL,
+            probe_generation = probe_generation + 1,
+            verified_version = CASE WHEN $4::text IS NULL THEN config_version ELSE NULL END,
+            status = CASE WHEN $4 IS NOT NULL AND status = 'active' THEN 'pending' ELSE status END
+            WHERE id = $1 AND config_version = $2 AND probe_generation = $3",
+            [Id, ConfigVersion, Generation, Failure], stale_probe),
+        #{<<"id">> => Id, <<"ok">> => Failure =:= null, <<"latency_ms">> => Latency,
+          <<"error">> => case Failure of null -> null; _ -> Failure end,
+          <<"channel">> => channel(Conn, Id)}
+    end).
+
+check_upstream(Id, Url, Cipher, Nonce, KeyVersion) ->
+    probe_error(case gw_upstream:decrypt(Id, Cipher, Nonce, KeyVersion) of
+        {ok, Secret} -> gw_upstream:probe(Url, Secret);
+        Error -> Error
+    end).
+
+probe_error(ok) -> null;
+probe_error({error, {http_status, Status}}) -> <<"http_", (integer_to_binary(Status))/binary>>;
+probe_error({error, Reason}) -> atom_to_binary(Reason).
+
+mutation(Action, Id, Actor, Refresh, Fun) ->
+    transaction(fun(Conn) ->
+        % Serialize catalog changes with snapshot publication. Probes do network I/O outside this lock.
+        [{_}] = rows(epgsql:equery(Conn, "SELECT version FROM gatewong.snapshot WHERE singleton FOR UPDATE", [])),
+        Result = Fun(Conn),
+        command(Conn, "INSERT INTO gatewong.admin_audit (actor_id,action,object_id,details)
+            VALUES ($1,$2,$3,$4::text::jsonb)", [Actor, atom_to_binary(Action), Id, json:encode(Result)]),
+        case Refresh of
+            true -> rows(epgsql:equery(Conn, "SELECT gatewong.refresh_catalog()", []));
+            false -> ok
+        end,
+        Result
+    end).
+
+transaction(Fun) ->
+    case gw_db:transaction(Fun) of
+        {rollback, {catalog, Reason}} -> fail(Reason);
+        {rollback, _} -> fail(unavailable);
+        unavailable -> fail(unavailable);
+        Result -> Result
+    end.
+
+channel(Conn, Id) ->
+    one(query_json(Conn, "SELECT * FROM gatewong.channel_details WHERE id = $1", [Id])).
+
+alias(Conn, Id) ->
+    one(query_json(Conn, "SELECT * FROM gatewong.aliases WHERE id = $1", [Id])).
+
+draft(Conn, Id) ->
+    query_json(Conn, "SELECT * FROM gatewong.draft_candidates WHERE alias_id = $1
+                      ORDER BY priority, channel_model_id", [Id]).
+
+query_json(Conn, Sql, Params) ->
+    [json:decode(Json) || {Json} <- rows(epgsql:equery(Conn,
+        ["SELECT row_to_json(item)::text FROM (", Sql, ") AS item"], Params))].
+
+row(Conn, Sql, Params) ->
+    Cte = ["WITH item AS (", Sql, ") SELECT row_to_json(item)::text FROM item"],
+    [{Json}] = rows(epgsql:equery(Conn, Cte, Params)),
+    json:decode(Json).
+
+rows({ok, _Columns, Rows}) -> Rows;
+rows({ok, _Count, _Columns, Rows}) -> Rows;
+rows(Error) -> db_error(Error).
+
+one_check([]) -> fail(not_found);
+one_check([_] = Rows) -> Rows.
+
+command(Conn, Sql, Params) ->
+    case epgsql:equery(Conn, Sql, Params) of
+        {ok, Count} -> Count;
+        Error -> db_error(Error)
+    end.
+
+require_change(Conn, Sql, Params, Conflict) ->
+    case command(Conn, Sql, Params) of
+        1 -> ok;
+        0 -> fail(Conflict)
+    end.
+
+db_error({error, {error, _, <<"23505">>, _, _, _}}) -> fail(duplicate);
+db_error({error, {error, _, <<"23503">>, _, _, _}}) -> fail(invalid_reference);
+db_error(_) -> fail(unavailable).
+
+id() -> binary:encode_hex(crypto:strong_rand_bytes(16), lowercase).
+
+field(Key, Data, Limit) -> text(maps:get(Key, Data, undefined), Limit).
+
+text(Value, Limit) when is_binary(Value), byte_size(Value) > 0, byte_size(Value) =< Limit ->
+    case binary:match(Value, <<0>>) of nomatch -> Value; _ -> fail(invalid_payload) end;
+text(_, _) -> fail(invalid_payload).
+
+optional(Key, Data, Validate) ->
+    case maps:find(Key, Data) of {ok, Value} -> Validate(Value); error -> null end.
+
+validate_protocol(Data) ->
+    case maps:get(<<"protocol">>, Data, <<"openai_compatible">>) of
+        <<"openai_compatible">> -> ok;
+        _ -> fail(unsupported_protocol)
+    end.
+
+billing(<<"metered">>) -> <<"metered">>;
+billing(<<"subscription">>) -> <<"subscription">>;
+billing(_) -> fail(invalid_payload).
+
+seal(Id, Data) ->
+    case gw_upstream:encrypt(Id, maps:get(<<"secret">>, Data, undefined)) of
+        {error, Reason} -> fail(Reason);
+        Value -> Value
+    end.
+
+validate_alias(Name) ->
+    case re:run(Name, <<"\\A[A-Za-z0-9][A-Za-z0-9_.-]*\\z">>, [{capture, none}]) of
+        match -> match;
+        _ -> fail(invalid_payload)
+    end.
+
+validate_routes(Routes) when is_list(Routes), length(Routes) =< 100 ->
+    lists:map(fun
+        (#{<<"channel_model_id">> := Id, <<"priority">> := P, <<"weight">> := W})
+          when is_integer(P), P >= 0, P =< 2147483647, is_integer(W), W > 0, W =< 2147483647 ->
+            #{channel_model_id => text(Id, 64), priority => P, weight => W};
+        (_) -> fail(invalid_payload)
+    end, Routes);
+validate_routes(_) -> fail(invalid_payload).
+
+unwrap({ok, Value}) -> Value;
+unwrap({error, Reason}) -> fail(Reason).
+
+fail(Reason) -> throw({catalog, Reason}).
+
+identity() ->
+    case gw_admin_auth:identity_config() of
+        {ok, Tenant, Schema} -> {Tenant, Schema};
+        _ -> fail(unavailable)
+    end.
+
+credential() ->
+    Random = base64:encode(crypto:strong_rand_bytes(32), #{mode => urlsafe, padding => false}),
+    Token = <<"gw_", Random/binary>>,
+    {Token, binary:part(Token, 0, 11), crypto:hash(sha256, Token)}.
+
+expiry(null) -> null;
+expiry(Value) when is_binary(Value), byte_size(Value) =< 40 ->
+    try
+        Seconds = calendar:rfc3339_to_system_time(binary_to_list(Value)),
+        list_to_binary(calendar:system_time_to_rfc3339(Seconds, [{offset, "Z"}]))
+    catch error:_ -> fail(invalid_expiry)
+    end;
+expiry(_) -> fail(invalid_expiry).
+
+validate_owner(Conn, Tenant, Schema, Owner) ->
+    Sql = ["SELECT id FROM ", Schema, ".eadm_user WHERE tenantid = $1 AND id = $2
+            AND userstatus = 0 AND NOT deleted"],
+    case rows(epgsql:equery(Conn, Sql, [Tenant, Owner])) of
+        [{Owner}] -> ok;
+        _ -> fail(invalid_owner)
+    end.
+
+key_info(Conn, Tenant, Id) ->
+    one(query_json(Conn, "SELECT * FROM gatewong.key_details WHERE tenant_id = $1 AND id = $2",
+                   [Tenant, Id])).
+
+active_key(Conn, Tenant, Id) ->
+    case key_info(Conn, Tenant, Id) of
+        #{<<"active">> := true} = Key -> Key;
+        _ -> fail(inactive_key)
+    end.
+
+set_grants(Conn, Id, #{<<"alias_ids">> := Grants}) when is_list(Grants), length(Grants) =< 100 ->
+    Ids = lists:usort([text(Alias, 32) || Alias <- Grants]),
+    command(Conn, "DELETE FROM gatewong.key_aliases WHERE key_id = $1", [Id]),
+    Count = command(Conn, "INSERT INTO gatewong.key_aliases (key_id, alias_id)
+        SELECT $1, id FROM gatewong.aliases WHERE published AND current_revision IS NOT NULL
+        AND id IN (SELECT jsonb_array_elements_text($2::text::jsonb))", [Id, json:encode(Ids)]),
+    Count =:= length(Ids) orelse fail(invalid_alias);
+set_grants(_, _, _) -> fail(invalid_payload).
+
+validate_bounds(Caps) ->
+    Bounds = maps:with([<<"input_token_bound">>, <<"output_token_bound">>], Caps),
+    lists:all(fun(N) -> is_integer(N) andalso N > 0 andalso N =< 1000000000 end,
+              maps:values(Bounds)) orelse fail(invalid_bounds).
+
+positive(Key, Data) ->
+    case maps:get(Key, Data, null) of
+        N when is_integer(N), N > 0, N =< 2147483647 -> N;
+        _ -> fail(invalid_payload)
+    end.
+
+reconcile(Action, Id, Data, Actor) ->
+    {Tenant, _} = identity(),
+    Seq = positive(<<"seq">>, Data),
+    Currency = field(<<"currency">>, Data, 3),
+    Amount = field(<<"amount">>, Data, 29),
+    Evidence = field(<<"evidence">>, Data, 100),
+    lists:foreach(fun({Value, Pattern}) ->
+        re:run(Value, Pattern, [{capture, none}]) =:= match orelse fail(invalid_payload)
+    end, [{Currency, "^[A-Z]{3}$"}, {Amount, "^[0-9]{1,20}([.][0-9]{1,8})?$"},
+          {Evidence, "^[a-zA-Z0-9_./:-]+$"}]),
+    transaction(fun(Conn) ->
+        % Same lock as gw_ledger. Read the case in a fresh statement after waiting.
+        Params = [Id,Seq,Tenant],
+        one_check(rows(epgsql:equery(Conn, "SELECT a.seq FROM gatewong.attempts a
+            JOIN gatewong.requests r ON r.id=a.request_id JOIN gatewong.api_keys k ON k.id=r.key_id
+            WHERE a.request_id=$1 AND a.seq=$2 AND k.tenant_id=$3 FOR UPDATE OF a", Params))),
+        Read = fun() -> one(query_json(Conn, "SELECT * FROM gatewong.reconciliation
+            WHERE request_id=$1 AND seq=$2 AND tenant_id=$3", Params)) end,
+        Case = Read(),
+        case {Action,maps:get(<<"confirmed_amount">>, Case)} of
+            {statement,_} ->
+                import_line(Conn, Id, Seq, field(<<"channel_id">>,Data,32), Currency, Amount, Evidence, Actor, Case);
+            {reconcile,null} ->
+                pending_line(Conn,Id,Seq,Currency,Amount,Evidence),
+                Expected = maps:get(<<"currency">>, Case),
+                (Expected =:= null orelse Expected =:= Currency) orelse fail(invalid_currency),
+                command(Conn, "INSERT INTO gatewong.corrections
+                    (request_id,seq,currency,amount,evidence,actor_id) VALUES ($1,$2,$3,$4::text::numeric,$5,$6)",
+                    [Id,Seq,Currency,Amount,Evidence,Actor]),
+                gw_budget:correct(Conn, Id, Seq),
+                close_orphan(Conn, Id, Seq),
+                Result = Read(),
+                command(Conn, "INSERT INTO gatewong.admin_audit(actor_id,action,object_id,details)
+                    VALUES ($1,'reconcile',$2,$3::text::jsonb)", [Actor,Id,json:encode(Result)]),
+                Result;
+            _ ->
+                case rows(epgsql:equery(Conn, "SELECT 1 FROM gatewong.corrections WHERE
+                    request_id=$1 AND seq=$2 AND currency=$3 AND amount=$4::text::numeric AND evidence=$5",
+                    [Id,Seq,Currency,Amount,Evidence])) of
+                    [_] -> Case;
+                    [] -> fail(correction_conflict)
+                end
+        end
+    end).
+
+close_orphan(Conn, Id, Seq) ->
+    case command(Conn, "UPDATE gatewong.attempts SET status='interrupted',finished_at=now(),
+            failure_reason='orphaned' WHERE request_id=$1 AND seq=$2 AND finished_at IS NULL", [Id,Seq]) of
+        0 -> ok;
+        1 ->
+            command(Conn, "INSERT INTO gatewong.cost_entries(request_id,seq,kind,status,currency,version_id)
+                SELECT request_id,seq,'purchase','NO_USAGE',purchase_price->>'currency',purchase_price->>'version_id'
+                FROM gatewong.attempts WHERE request_id=$1 AND seq=$2 ON CONFLICT DO NOTHING", [Id,Seq]),
+            command(Conn, "UPDATE gatewong.requests SET status='interrupted' WHERE id=$1 AND status='running'
+                AND NOT EXISTS (SELECT 1 FROM gatewong.attempts WHERE request_id=$1 AND seq>$2)", [Id,Seq])
+    end.
+
+pending_line(Conn,Id,Seq,Currency,Amount,Evidence) ->
+    case rows(epgsql:equery(Conn,"SELECT currency=$3 AND amount=$4::text::numeric AND evidence=$5
+        FROM gatewong.statement_lines WHERE request_id=$1 AND seq=$2", [Id,Seq,Currency,Amount,Evidence])) of
+        [{false}] -> fail(correction_conflict);
+        Other -> Other
+    end.
+
+import_line(Conn, Id, Seq, Channel, Currency, Amount, Evidence, Actor, Case) ->
+    #{<<"channel_model_id">> := Model, <<"currency">> := Expected} = Case,
+    one_check(rows(epgsql:equery(Conn, "SELECT 1 FROM gatewong.channel_models WHERE id=$1 AND channel_id=$2",
+        [Model,Channel]))),
+    (Expected =:= null orelse Expected =:= Currency) orelse fail(invalid_currency),
+    Result = #{request_id=>Id,seq=>Seq,channel_id=>Channel,evidence=>Evidence},
+    case pending_line(Conn,Id,Seq,Currency,Amount,Evidence) of
+        [{true}] -> Result;
+        [] ->
+            maps:get(<<"confirmed_amount">>,Case) =:= null orelse fail(correction_conflict),
+            command(Conn, "INSERT INTO gatewong.statement_lines
+                (request_id,seq,channel_id,currency,amount,evidence,actor_id)
+                VALUES ($1,$2,$3,$4,$5::text::numeric,$6,$7)", [Id,Seq,Channel,Currency,Amount,Evidence,Actor]),
+            command(Conn, "INSERT INTO gatewong.admin_audit(actor_id,action,object_id,details)
+                VALUES ($1,'import_statement',$2,$3::text::jsonb)", [Actor,Id,json:encode(Result)]),
+            Result
+    end.

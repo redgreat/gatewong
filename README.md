@@ -1,2 +1,174 @@
 # gatewong
 网关王
+
+[自用 AI 网关架构设计](doc/architecture.md)
+
+## 可选的 PostgreSQL 结构检查工具
+
+本地 MCP 客户端选择 stdio，以仓库内的 `script/eadm_mcp.escript` 绝对路径作为启动命令。需要 OTP 27+、PATH 中的 psql。通过客户端环境设置 PGHOST、PGPORT、PGDATABASE、PGUSER、PGSSLMODE=verify-full、PGSSLROOTCERT 和 PGPASSFILE。口令文件置于仓库外，权限 0600，使用最小权限账号。
+
+唯一工具 `eadm_schema` 不接受参数。返回当前账号可见的 eadm_user、eadm_role、eadm_userrole、vi_userpermission 的 schema、表名、列名、类型、列 SELECT 权限，以竖线分隔。不可见的列可能缺失。工具不读取用户行，不开放任意 SQL，不需要部署到公网。网关运行时通过 epgsql 直接连接 PostgreSQL。
+
+## P1 工程初始化
+
+开发环境需要 Erlang/OTP 28.0.1 或更新版、rebar3 3.26、Node.js 22.12+ 和 PostgreSQL 客户端、服务端工具。默认监听 `127.0.0.1:8080`，可在 `config/sys.config` 调整。
+
+```sh
+npm --prefix web ci
+./script/build-web.sh
+rebar3 compile
+rebar3 eunit
+./script/test-pg.sh
+rebar3 as prod release
+_build/prod/rel/gatewong/bin/gatewong foreground
+```
+
+`script/test-pg.sh` 创建并清理临时 PostgreSQL 集群，通过私有 Unix socket 运行 Common Test。可用 `PG_BIN` 覆盖 PostgreSQL 工具目录。测试覆盖首份快照、版本刷新、快照查询故障和恢复，以及 HTTP 与静态资源入口。
+
+- [管理台](http://127.0.0.1:8080/admin/)显示网关就绪状态。
+- [存活探针](http://127.0.0.1:8080/health)在 HTTP 可用时返回 200。
+- [就绪探针](http://127.0.0.1:8080/ready)在数据库可用且读到有效快照后返回 200，其余情况返回 503。
+
+用迁移账号对目标数据库执行 `psql -X -v ON_ERROR_STOP=1 -f priv/migrations/001_snapshot.sql`。给独立运行账号授予 `gatewong` schema 的 `USAGE` 和 `gatewong.snapshot` 的 `SELECT`。运行时通过 `PGHOST`、`PGPORT`、`PGDATABASE`、`PGUSER`、`PGPASSWORD` 配置连接。默认启用 `PGSSLMODE=verify-full`，需提供 `PGSSLROOTCERT`。本机测试可显式设置 `PGSSLMODE=disable`，Unix socket 连接将 `PGHOST` 设为 socket 目录。
+
+`docker compose up -d postgres` 可启动独立开发数据库，需要设置 `GW_DEV_PG_PASSWORD`。首次初始化时执行 P1 迁移。开发库映射到本机 55432，运行账号按上述步骤单独创建。
+
+## P2 eadm 管理会话
+
+连接包含 eadm 身份表的 PostgreSQL 库，用迁移账号执行 `priv/migrations/002_admin_sessions.sql`。P1 已初始化的库可直接应用此迁移。运行账号需要 `gatewong.admin_sessions` 的 `SELECT`、`INSERT` 和 `DELETE` 权限，以及 eadm schema 的 `USAGE` 和以下列的 `SELECT` 权限。
+
+| 表 | 授权列 |
+|---|---|
+| `eadm_user` | `id, tenantid, loginname, username, passwd, userstatus, deleted` |
+| `eadm_userrole` | `userid, roleid, deleted` |
+| `eadm_role` | `id, rolestatus, deleted` |
+
+| 环境变量 | 值 |
+|---|---|
+| `GW_EADM_SCHEMA` | 身份表所在 schema，默认 `public` |
+| `GW_EADM_TENANT` | 12 字符的 eadm 租户 ID |
+| `GW_EADM_SECRET_KEY` | 通过部署环境注入的 eadm `nova.secret_key` |
+| `GW_EADM_ADMIN_ROLES` | 逗号分隔的管理员角色 ID |
+| `GW_EADM_READONLY_ROLES` | 逗号分隔的只读角色 ID |
+
+管理台通过同源 HTTPS 使用会话 Cookie。可由 TLS 反向代理转发到 Cowboy。会话有效期为 8 小时，角色和账号状态在每次会话鉴权时重查，多角色取较高权限。
+
+- `POST /api/admin/login` 接受 JSON `loginname` 和 `password`，设置会话 Cookie，并返回用户、角色和 CSRF 令牌。
+- `GET /api/admin/session` 获取当前用户、角色和 CSRF 令牌。
+- `POST /api/admin/logout` 要求 `X-CSRF-Token`，撤销会话并清除 Cookie。
+
+已有 Docker 开发卷同样需要手动执行 P2 迁移。临时 PostgreSQL 测试会独立创建最小 eadm 表夹具，并使用列级权限运行网关。
+
+## P3 渠道、探测和模型别名
+
+对已完成 P2 的数据库执行 `priv/migrations/003_catalog.sql`，并按 `script/test-pg.sh` 中的授权语句为运行账号授予目录表、视图、审计写入和快照更新权限。已有 Docker 开发卷需手动执行此迁移。
+
+- `GW_CHANNEL_KEYS` 是以版本为键的 JSON 对象，值为 Base64 编码的 32 字节 AES 主密钥。`GW_CHANNEL_KEY_VERSION` 选择新写入使用的版本，默认 1。密钥通过部署环境注入。保留仍有渠道使用的旧版本，直至重新保存这些渠道的密钥。
+- `GW_UPSTREAM_ORIGINS` 接受逗号分隔的公网 HTTPS origin，如 `https://api.example.com`。`GW_PRIVATE_UPSTREAM_ORIGINS` 单独允许受信的内网 origin 和本机模拟上游。配置项使用小写主机名，默认端口省略，origin 不带路径。探测验证 TLS、固定连接到已检查的地址，不跟随重定向。
+- 用 eadm 管理员登录 `/admin/`，添加供应商和渠道，探测 `GET /v1/models` 成功后启用渠道。添加上游模型，再为别名配置优先级和权重，保存并发布草稿。只读会话可以查看配置和修订。管理写操作要求 CSRF 令牌。
+- 地址或密钥变更会使当前验证失效，并从可用快照移除该渠道。已发布修订保留原候选配置。停用前可查发布引用，若停用会使某个别名失去最后一条可用线路，接口返回受影响别名并拒绝操作。
+- 渠道 API 位于 `/api/admin/providers`、`/api/admin/channels`，渠道子资源包括 `models`、`test`、`activate`、`references` 和 `disable`。别名 API 位于 `/api/admin/aliases`，子资源包括 `routes`、`simulate`、`publish`、`revisions` 和 `disable`。
+
+`script/test-pg.sh` 启动临时 PostgreSQL 和模拟上游，覆盖鉴权、探测、版本失效、发布与快照刷新。
+
+## P4 访问密钥与模型列表
+
+在 P3 数据库执行 `priv/migrations/004_api_keys.sql`。运行账号需要 `gatewong.api_keys` 的 SELECT、INSERT、UPDATE，`gatewong.key_aliases` 的 SELECT、INSERT、DELETE，以及 `gatewong.key_details` 的 SELECT。
+
+管理员在访问密钥区搜索当前租户的有效 eadm 用户，填写项目、可选到期时间并选择已发布别名。创建和轮换时仅返回一次完整的 `gw_` 密钥。轮换继承所有者、授权和有效期，原密钥立即失效。撤销后不可轮换。
+
+- `GET /api/admin/users?q=...` 按登录名或姓名搜索，最多返回 30 项。
+- `POST /api/admin/keys` 接收 `owner_id`、`project`、`alias_ids` 和可选 RFC 3339 时间 `expires_at`。GET 可查列表和 `/keys/:id` 详情。
+- `PUT /api/admin/keys/:id/aliases` 用 `alias_ids` 完整替换授权，空数组清除全部授权。轮换和撤销分别调用 POST 子路径 `rotate` 和 `revoke`。
+- `GET /v1/models` 使用 `Authorization: Bearer gw_…`。每次请求检查密钥、租户和所有者状态，仅列出获授权且有可用线路的已发布别名。有效密钥无可见模型时返回空列表，无效密钥返回 401。
+
+## P5 Chat Completions
+
+执行 `priv/migrations/005_calls.sql`，给运行账号授予 `gatewong.requests`、`gatewong.attempts` 的 SELECT、INSERT、UPDATE。测试脚本会自动应用迁移。
+
+`POST /v1/chat/completions` 使用与模型列表相同的 Bearer Key。请求使用已授权别名和文本消息。按优先级和权重选择已发布线路，多次尝试共享 120 秒上游等待期限。请求上限 1 MiB，普通响应上限 8 MiB，单个 SSE 事件上限 1 MiB。流式调用可传入 `stream_options.include_usage=true` 请求用量尾帧。用量缺失时数据库保留 NULL。响应头 `x-request-id` 对应请求记录。
+
+```sh
+curl -N http://127.0.0.1:8080/v1/chat/completions \
+  -H "Authorization: Bearer $GW_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"code-fast","messages":[{"role":"user","content":"你好"}],"stream":true,"stream_options":{"include_usage":true}}'
+```
+
+模型客户端位于 `apps/gw_model_client`，由 rebar3 作为本地 OTP 应用编译。网关负责授权、地址校验、凭据解密和数据库收尾。
+
+## P6 分时计价与结算
+
+P5 数据库应用 `priv/migrations/006_pricing.sql`。运行账号需要三张价格表和 `cost_entries` 的 SELECT、INSERT，`cost_details` 的 SELECT，以及 `channel_models.price_policy_id` 的 UPDATE。具体授权见 `script/test-pg.sh`。
+
+在管理台创建策略，发布版本后将采购策略绑定到渠道模型，将参考策略绑定到别名。单价按每百万 Token 的货币金额输入，使用最多八位小数的非负十进制字符串。默认时区 Asia/Shanghai。每个日期组都须完整覆盖 [0, 1440)，跨午夜拆行。WORKDAY、WEEKEND 优先于 ALL。
+
+- `POST /api/admin/price-policies` 接受 `name`。在 `/api/admin/price-policies/:id/versions` 用 GET 查看历史或 POST 发布版本。版本包含 `currency`、可选 `timezone`、可选 RFC 3339 `effective_at` 和 `periods`。省略生效时间时立即生效。
+- 时段包含 `day_type`、整数 `start_min` 和 `end_min`、`input_price`、`output_price`。可选 `cache_read_price`、`cache_write_price`、`reasoning_price`。缓存与推理按已计入输入、输出总量的子项处理。
+- PUT 到 `/api/admin/channel-models/:id/price-policy` 或 `/api/admin/aliases/:id/price-policy`，传入 `policy_id`，传 null 解除绑定。
+- GET `/api/admin/costs` 返回最近 200 条费用，GET `/api/admin/requests/:id/costs` 查看指定请求。采购与参考费用分列，各币种独立。请求准入时冻结版本、时段和费率，单项按半偶舍入到八位小数。
+- 流式请求默认向上游请求 usage，显式设置 `stream_options.include_usage=false` 可关闭。累计 usage 覆盖同名字段，显式 usage_delta 累加。用量不足或缺价时金额为 null，订阅渠道的采购费用标为 SUBSCRIPTION。中断且有完整用量和价格时标为 PENDING_REVIEW。
+
+## P7 加权路由、换线和熔断
+
+在 P6 数据库执行 `priv/migrations/007_routing.sql`。按优先级从小到大分组，组内按正整数权重无放回抽取。管理台查看草稿时模拟一次候选顺序，跳过熔断中的线路。
+
+每个请求最多尝试两次。连接建立失败或上游明确返回 HTTP 429 时可尝试下一条线路。Retry-After 支持秒数与 HTTP 日期。请求发出后结果未知、参数错误或 SSE 已提交时终止本次调用。401 和 403 触发告警并隔离渠道 30 秒。
+
+熔断统计保存在当前节点内存中，按渠道、渠道模型及配置版本区分。最近 60 秒至少 10 次且失败率达到 50% 时熔断 30 秒，冷却后放行单次探测。重启会清空统计。
+
+请求准入时冻结各候选的采购价格。换线时在同一事务中结算前一次尝试并创建下一次尝试。每次尝试独立记录采购费用，失败且收到完整用量的费用待核对。参考费用只随最终尝试记录一次。按请求 ID 查询费用时可查看尝试序号、状态和失败原因。
+
+## P8 限流和月度采购预算
+
+P7 数据库应用 `priv/migrations/008_limits.sql`。运行账号需对 `gatewong.key_limits`、`budget_rules`、`budget_buckets` 和 `reservations` 具有 SELECT、INSERT、UPDATE，对 `budget_status` 具有 SELECT，对 `channel_models.capabilities` 具有 UPDATE。授权示例见 `script/test-pg.sh`。
+
+在管理台展开访问密钥的“限流与月度预算”。限流和预算以 Key ID 为主体，轮换密钥沿用已有额度。管理接口沿用 eadm 会话，修改要求管理员和 CSRF。
+
+- GET 或 PUT `/api/admin/keys/:id/limits`。PUT 完整提交非负整数 `rpm`、`tpm`、`concurrency`，0 表示不限。RPM 统计最近 60 秒的准入次数，换线沿用同一次准入。TPM 包含在途预估量及最近 60 秒完成的 Token 数，换线时重新检查。缺少可靠上界时按已知上界预估，最低预占 1 Token，实际用量可能超过预估。进程退出自动释放并发名额。节点重启清空短期计数。
+- GET 或 PUT `/api/admin/keys/:id/budgets`。每次 PUT 提交一个币种，例如 `{"currency":"CNY","mode":"hard","ceiling":"50.00000000"}`。按上海时区自然月继承规则，按实际采购币种分账。soft 记录超限并继续放行，hard 在预留超限时返回 429，off 停止新预留。调整上限保留当月已用和在途预留。仅统计启用规则后进入预算的尝试。
+- 在渠道模型上配置供应商保证的输入上界和默认输出上界，重新发布别名生效。也可用 PUT `/api/admin/channel-models/:id/token-bounds` 替换 `input_token_bound` 和 `output_token_bound`。请求指定的输出上限优先。硬预算要求可靠上界和已生效的采购价，各候选采购币种均需配置规则。订阅渠道不占按量预算。
+- PostgreSQL 在发出每次尝试前原子检查已用、预留和本次上界，换线与前一次结算共用事务。已知费用按实际金额入账，明确无费用的拒绝释放预留。断流有完整用量时按待核对金额结算，费用未知时保留 review 预留，需根据上游账单核对。并发名额独立释放。
+
+## P9 别名回滚和采购账单核对
+
+已有 P8 数据库需执行 `priv/migrations/009_reconciliation.sql`，为运行账号授予 corrections 表 SELECT、INSERT 及 reconciliation、reviewed_costs 视图 SELECT，见 `script/test-pg.sh`。管理端沿用 eadm 会话，写操作需要管理员和 CSRF 校验。
+
+- POST `/api/admin/aliases/:id/rollback` 提交 `{"revision":2}`。从该别名历史快照取线路和权重，仅保留当前已启用且通过当前配置探测的渠道。无可用线路返回 409。成功时发布新修订并记录 source_revision，草稿和旧请求保持不变。回滚不会修改渠道状态或价格策略。
+- GET `/api/admin/reconciliation` 返回当前租户最多 200 条采购核对记录，待核对优先。断流有用量时保留暂计金额，无用量时金额未知。超过 5 分钟仍未收尾的尝试也可人工核对，正常转发总时限为 120 秒。请按渠道模型、时间和上游账单确认，系统不会重发请求或自动清零。
+- POST `/api/admin/requests/:id/reconcile` 提交 `{"seq":1,"amount":"0.01000000","currency":"CNY","evidence":"statement-123"}`。evidence 只填上游账单或请求编号，最多 100 位，使用英文、数字或 `_./:-`。金额为确认的采购总额，最多 8 位小数，仅确认无费用时填零。每次尝试允许一次确认，重复提交相同金额、币种和凭据返回原结果，冲突返回 409。
+- 核对锁定尝试，追加冲正及审计记录。按原币种、原账期释放 held 或 review 预留，已入账的暂计费用只调整差额。未纳入预算的尝试不追补预算。费用接口保留原金额和状态，采购成本优先取 confirmed_amount 和 confirmed_currency，参考价不变。
+
+## P10 运营概览、调用日志与费用统计
+
+P9 数据库先执行 `priv/migrations/010_operations.sql`，运行账号需对 `gatewong.operation_attempts` 有 SELECT 权限。新建开发库和临时测试库自动应用。以下 GET 接口沿用 eadm 管理员或只读会话，仅查询当前租户。
+
+- `/api/admin/overview` 返回请求数、尝试数、成功率（百分数）、首字 P95、样本量、已知 Token、缺失用量次数及分币种采购统计。
+- `/api/admin/requests` 按请求开始时间倒序分页。`/api/admin/requests/:id` 返回各次尝试的线路、失败原因、用量来源、原始计价明细和核对后的金额，不返回提示词、响应正文或密钥。
+- `/api/admin/costs/summary?group_by=channel` 按 channel、user、key、alias 或 date 分组，各币种独立统计。带统计参数的 `/api/admin/costs` 同样返回聚合结果，不带参数保留最近 200 条原始明细。管理台可将当前条件下的分组导出为 JSONL，省略名称，非日期分组只保留标识末 8 位。
+- 概览和列表支持 `date=2026-01-01&to=2026-01-07`，按请求开始时的上海自然日计算，含首尾，最长 31 天。默认当日，省略 to 时只查起始日。可附加 key_id、owner_id、alias_id、request_id、status 精确筛选。列表接受 page（从 1 开始）、page_size（默认 25，最多 200），返回 total 和 items。
+
+请求按 ID 去重，成功率为 completed 请求数除以全部请求数。每个请求取最早记录的非空 SSE 内容延迟，含换线等待，使用 PostgreSQL percentile_cont(0.95) 线性插值。普通响应和无首字样本不参与，空样本返回 null。Token 累加各次尝试已知总量，缺失时尝试用输入加输出，不重复计算缓存和推理子项。
+
+采购成本按尝试计入，参考价不参与。confirmed_amount 取已核对金额或原 PRICED 金额，冲正回到原请求日期。pending_count 对应 P9 未核对尝试，pending_amount 只合计其中已知金额，unknown_count 单列金额未知笔数。无金额返回 null，核实无费用返回零。换线时同一请求可落在多个渠道或币种中，不能将各组请求数相加作为总请求数。
+
+## P11 后台任务、定时探测与运营日报
+
+P10 数据库先应用 `priv/migrations/011_jobs.sql`，再启动新版。运行账号需要 jobs 表 SELECT、INSERT、UPDATE、DELETE，daily_reports 表 SELECT、INSERT、UPDATE，以及原有 channels 读写权限（包括新增的 probe_until）。即使关闭本节点调度，跨日结算和冲正触发器仍需 jobs 写权限。授权和临时数据库示例见 `script/test-pg.sh`。
+
+- 网关监督树默认启动调度进程，沿用 GW_EADM_TENANT。需要单独部署工作节点时，可以在其他节点的 sys.config 中给 gatewong 增加 `{jobs_enabled, false}`。各实例使用 PostgreSQL 时间和业务唯一键，每 20 秒安排任务。每个工作进程串行执行，空闲时每秒查一次。
+- 领取使用 FOR UPDATE SKIP LOCKED，每次生成独立令牌，租约 30 秒。探测和报表聚合在领取事务之外执行。提交时复查令牌和期限，业务结果与任务终态一起提交。失败后分别等待 10 秒、20 秒，最多领取 3 次，超时重领计入次数。工作进程退出后由其他实例在租约到期后接手。外部 GET 探测可能重复，任务不会重发模型调用。
+- 每个 5 分钟时间段为已启用且验证版本匹配的渠道安排一次 GET /v1/models，同一配置版本只允许一个待执行或执行中的探测。失败触发 30 秒共享冷却，随快照同步到各实例。探测不改变启停状态和已发布修订，不清除调用链上的 Retry-After。过期配置、停用渠道和失效租约的结果不会写回。已结束的探测任务保留 7 天。
+- 首次启动生成上海时间昨日的日报。后续按最近调度日期补齐，最多回补最近 31 天。日报复用 P10 概览的统计口径，按租户和日期唯一。跨日收尾和历史账单冲正会重新排队计算原请求日期，内容未变时保留生成时间。日报保存在本地 PostgreSQL，不向外发送。
+- 管理台展开“运营日报与后台任务”查看结果。管理员和只读角色可访问 GET `/api/admin/daily-reports`（最近 31 份，job_state 标明是否正在重算）和 GET `/api/admin/jobs`（最近 100 条，支持 state=queued、running、done、failed）。任务列表不返回租约令牌、上游密钥或原始响应。
+- 运行 `HEX_OFFLINE=1 ./script/test-pg.sh` 可验证临时 PostgreSQL、模拟上游、租约过期重领、失败重试、日报重算，并启动两个独立 Erlang 虚拟机竞争同一份日报任务。
+
+## P12 账单导入与修复任务
+
+已有 P11 数据库执行 `priv/migrations/012_recovery.sql`。运行账号需要 `gatewong.statement_lines` 的 SELECT、INSERT，`gatewong.repair_queue` 的 SELECT，以及 `gatewong.jobs` 的 DELETE，授权示例见 `script/test-pg.sh`。迁移把 jobs 的 kind 扩展到 `repair`，新增 `statement_lines` 表和 `repair_queue` 视图。
+
+- POST `/api/admin/requests/:id/statement` 接收 `seq`、`channel_id`、`currency`、`amount` 和 `evidence`。`channel_id` 必须属于该尝试的渠道模型，币种须与尝试已确认的币种一致。导入只写入 `statement_lines` 并记审计，不直接改预算；重复提交相同金额、币种和凭据返回原结果，冲突返回 409，已确认的尝试拒绝再次导入。
+- 调度进程按 20 秒安排 `repair` 任务，`repair_queue` 汇集三类待修尝试：超过 5 分钟仍未收尾的孤儿尝试、处于 `held`/`review` 且已有冲正或已知费用的预留，以及尚无冲正的账单行。没有冲正、已知费用或明确拒绝原因的 `review` 预留保持休眠。
+- 修复任务领取后按尝试锁逐条处理：先按中断收尾孤儿尝试并写 `NO_USAGE` 费用，再把账单行追加为冲正、调整预算并关闭残留尝试，最后写 `repair_attempt` 审计。同一尝试的重复处理幂等，不会二次累计。
+- 跨日收尾和账单冲正会重新排队计算原请求日期：`correction_report` 在插入冲正时触发，`late_attempt_report` 在尝试首次写入 `finished_at` 时触发，两者都按请求开始时间所在的上海自然日判断，只有早于当日才重排日报，内容未变时保留生成时间。
+- `script/test-pg.sh` 覆盖孤儿尝试收尾、账单导入的幂等与冲突、冲正后的预算调整，以及跨日日报重排。
