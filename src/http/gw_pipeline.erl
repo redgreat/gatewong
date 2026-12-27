@@ -123,7 +123,7 @@ decode(Body) ->
     end.
 
 %% @doc
-%% 流式请求强制打开 include_usage，让上游在流末带回用量；非流式请求原样返回。
+%% 流式请求默认打开 include_usage，让上游在流末带回用量；非流式请求原样返回。
 %% @end
 stream_usage(#{<<"stream">> := true} = Payload) ->
     Options = maps:get(<<"stream_options">>, Payload, #{}),
@@ -167,7 +167,10 @@ route(Req, Grants, #{<<"model">> := Name} = Payload) ->
                         [] ->
                             failure(400, unsupported_capability, Req);
                         Eligible ->
-                            case acquire(gw_selector:order(Eligible)) of
+                            Compatible = [C || C <- Eligible, accepts(C, Payload)],
+                            case Compatible =/= [] andalso acquire(gw_selector:order(Compatible)) of
+                                false ->
+                                    failure(400, unsupported_parameter, Req);
                                 none ->
                                     failure(503, circuits_open, Req);
                                 {Candidate, Ticket, Rest} ->
@@ -198,6 +201,10 @@ route(Req, Grants, #{<<"model">> := Name} = Payload) ->
 supports(#{<<"capabilities">> := Caps}, Stream) ->
     maps:get(<<"chat">>, Caps, true) =:= true andalso
         (not Stream orelse maps:get(<<"stream">>, Caps, true) =:= true).
+
+accepts(Candidate, Payload) ->
+    Provider = gw_provider:module(maps:get(<<"protocol">>, Candidate, <<"openai_compatible">>)),
+    Provider:unsupported(Payload) =:= [].
 
 %% @doc
 %% 按给定顺序尝试获取熔断试探额度，返回 {候选, 票据, 剩余候选} 或 none。
@@ -383,7 +390,15 @@ attempt(Req, Call, Candidate, Rest, {Url, Cipher, Nonce, KeyVersion}, Payload) -
 %% @end
 forward(Req, Call, Url, Secret, Payload, Deadline) ->
     Provider = maps:get(provider, Call),
-    case Provider:encode(Payload, maps:get(model, Call), Secret) of
+    %% 仅为本次尝试注入预留上限，换线仍从原始请求重新计算。
+    Effective =
+        case maps:get(bounds, Call) of
+            {_, N} when is_integer(N), not is_map_key(<<"max_completion_tokens">>, Payload) ->
+                Payload#{<<"max_tokens">> => N};
+            _ ->
+                Payload
+        end,
+    case Provider:encode(Effective, maps:get(model, Call), Secret) of
         {ok, Resource, Body, Auth} ->
             case gw_upstream:open(Url) of
                 {ok, Conn, Host, Base} ->
@@ -586,8 +601,16 @@ emit_chat([Event | Rest], Next, Call, Req) when
 ->
     emit_chat([Event#{<<"choices">> => []} | Rest], Next, Call, Req);
 emit_chat([#{<<"choices">> := Choices} = Event | Rest], Next, Call, Req) when is_list(Choices) ->
-    Data = json:encode(Event#{<<"model">> => maps:get(name, Call)}),
     Updated = observe(Event, Call),
+    %% 部分供应商分帧提供输入和输出，在末帧回传合并后的累计值。
+    Frame =
+        case Event of
+            #{<<"usage">> := U} when is_map(U), map_size(U) > 0 ->
+                Event#{<<"usage">> => maps:merge(U, maps:get(usage, Updated))};
+            _ ->
+                Event
+        end,
+    Data = json:encode(Frame#{<<"model">> => maps:get(name, Call)}),
     case Updated =/= Call of
         true -> maps:get(guard, Call) ! {progress, Updated};
         false -> ok

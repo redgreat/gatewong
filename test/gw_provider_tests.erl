@@ -339,3 +339,52 @@ gemini_event_test() ->
     },
     ?assertMatch({stop, [_ | _]}, gw_provider_gemini:event(Done, <<"m">>)),
     ?assertEqual(skip, gw_provider_gemini:event(#{<<"candidates">> => []}, <<"m">>)).
+
+%% @doc 缺失不能作为真实零值通过计费校验。
+native_missing_usage_test() ->
+    lists:foreach(
+        fun(Provider) ->
+            {ok, Chat} = Provider:decode(#{}, <<"m">>),
+            ?assertEqual(#{}, gw_usage:observe(Chat, #{}))
+        end,
+        [gw_provider_anthropic, gw_provider_responses, gw_provider_gemini]
+    ),
+    ?assert(gw_usage:complete(gw_usage:native(0, 0, 0))),
+    ?assertNot(gw_usage:complete(gw_usage:native(0, null, null))).
+
+%% @doc 分帧用量为累计值，重复尾帧不累加，输入含缓存读写。
+anthropic_cumulative_usage_test() ->
+    Start = #{
+        <<"type">> => <<"message_start">>,
+        <<"message">> => #{
+            <<"usage">> => #{
+                <<"input_tokens">> => 3,
+                <<"output_tokens">> => 1,
+                <<"cache_read_input_tokens">> => 4,
+                <<"cache_creation_input_tokens">> => 2
+            }
+        }
+    },
+    End = #{<<"type">> => <<"message_delta">>, <<"usage">> => #{<<"output_tokens">> => 7}},
+    U = lists:foldl(
+        fun(Event, Prev) ->
+            {ok, [Frame]} = gw_provider_anthropic:event(Event, <<"m">>),
+            gw_usage:observe(Frame, Prev)
+        end,
+        #{},
+        [Start, End, End]
+    ),
+    ?assertMatch(
+        #{
+            <<"prompt_tokens">> := 9,
+            <<"completion_tokens">> := 7,
+            <<"total_tokens">> := 16,
+            <<"cache_read_tokens">> := 4,
+            <<"cache_write_tokens">> := 2
+        },
+        U
+    ),
+    ?assert(gw_usage:complete(U)),
+    ?assert(
+        gw_usage:complete(gw_usage:observe(#{<<"usage_delta">> => #{<<"output_tokens">> => 1}}, U))
+    ).

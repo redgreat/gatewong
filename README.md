@@ -31,13 +31,13 @@ _build/prod/rel/gatewong/bin/gatewong foreground
 - [存活探针](http://127.0.0.1:8080/health)在 HTTP 可用时返回 200。
 - [就绪探针](http://127.0.0.1:8080/ready)在数据库可用且读到有效快照后返回 200，其余情况返回 503。
 
-用迁移账号对目标数据库执行 `psql -X -v ON_ERROR_STOP=1 -f priv/migrations/001_snapshot.sql`。给独立运行账号授予 `gatewong` schema 的 `USAGE` 和 `gatewong.snapshot` 的 `SELECT`。运行时通过 `PGHOST`、`PGPORT`、`PGDATABASE`、`PGUSER`、`PGPASSWORD` 配置连接。默认启用 `PGSSLMODE=verify-full`，需提供 `PGSSLROOTCERT`。本机测试可显式设置 `PGSSLMODE=disable`，Unix socket 连接将 `PGHOST` 设为 socket 目录。
+新库用迁移账号执行 `./script/db.sh up`，已有库先按 [P16 部署说明](doc/部署.md#6-升级与恢复p16) 备份并确认版本。给独立运行账号授予 `gatewong` schema 的 `USAGE` 和 `gatewong.snapshot` 的 `SELECT`。运行时通过 `PGHOST`、`PGPORT`、`PGDATABASE`、`PGUSER`、`PGPASSWORD` 配置连接。默认启用 `PGSSLMODE=verify-full`，需提供 `PGSSLROOTCERT`。本机测试可显式设置 `PGSSLMODE=disable`，Unix socket 连接将 `PGHOST` 设为 socket 目录。
 
-`docker compose up -d postgres` 可启动独立开发数据库，需要设置 `GW_DEV_PG_PASSWORD`。首次初始化时执行 P1 迁移。开发库映射到本机 55432，运行账号按上述步骤单独创建。
+`docker compose up -d postgres` 可启动独立开发数据库，需要设置 `GW_DEV_PG_PASSWORD`。首次初始化时自动执行全部迁移。开发库映射到本机 55432，运行账号按上述步骤单独创建。
 
 ## P2 eadm 管理会话
 
-连接包含 eadm 身份表的 PostgreSQL 库，用迁移账号执行 `priv/migrations/002_admin_sessions.sql`。P1 已初始化的库可直接应用此迁移。运行账号需要 `gatewong.admin_sessions` 的 `SELECT`、`INSERT` 和 `DELETE` 权限，以及 eadm schema 的 `USAGE` 和以下列的 `SELECT` 权限。
+连接包含 eadm 身份表的 PostgreSQL 库。运行账号需要 `gatewong.admin_sessions` 的 `SELECT`、`INSERT` 和 `DELETE` 权限，以及 eadm schema 的 `USAGE` 和以下列的 `SELECT` 权限。
 
 | 表 | 授权列 |
 |---|---|
@@ -63,7 +63,7 @@ _build/prod/rel/gatewong/bin/gatewong foreground
 
 ## P3 渠道、探测和模型别名
 
-对已完成 P2 的数据库执行 `priv/migrations/003_catalog.sql`，并按 `script/test-pg.sh` 中的授权语句为运行账号授予目录表、视图、审计写入和快照更新权限。已有 Docker 开发卷需手动执行此迁移。
+完成迁移 `003` 后，按 `priv/db/grants.sql` 中的授权语句为运行账号授予目录表、视图、审计写入和快照更新权限。
 
 - `GW_CHANNEL_KEYS` 是以版本为键的 JSON 对象，值为 Base64 编码的 32 字节 AES 主密钥。`GW_CHANNEL_KEY_VERSION` 选择新写入使用的版本，默认 1。密钥通过部署环境注入。保留仍有渠道使用的旧版本，直至重新保存这些渠道的密钥。
 - `GW_UPSTREAM_ORIGINS` 接受逗号分隔的公网 HTTPS origin，如 `https://api.example.com`。`GW_PRIVATE_UPSTREAM_ORIGINS` 单独允许受信的内网 origin 和本机模拟上游。配置项使用小写主机名，默认端口省略，origin 不带路径。探测验证 TLS、固定连接到已检查的地址，不跟随重定向。
@@ -75,7 +75,7 @@ _build/prod/rel/gatewong/bin/gatewong foreground
 
 ## P4 访问密钥与模型列表
 
-在 P3 数据库执行 `priv/migrations/004_api_keys.sql`。运行账号需要 `gatewong.api_keys` 的 SELECT、INSERT、UPDATE，`gatewong.key_aliases` 的 SELECT、INSERT、DELETE，以及 `gatewong.key_details` 的 SELECT。
+本阶段需要迁移 `004`。运行账号需要 `gatewong.api_keys` 的 SELECT、INSERT、UPDATE，`gatewong.key_aliases` 的 SELECT、INSERT、DELETE，以及 `gatewong.key_details` 的 SELECT。
 
 管理员在访问密钥区搜索当前租户的有效 eadm 用户，填写项目、可选到期时间并选择已发布别名。创建和轮换时仅返回一次完整的 `gw_` 密钥。轮换继承所有者、授权和有效期，原密钥立即失效。撤销后不可轮换。
 
@@ -86,7 +86,7 @@ _build/prod/rel/gatewong/bin/gatewong foreground
 
 ## P5 Chat Completions
 
-执行 `priv/migrations/005_calls.sql`，给运行账号授予 `gatewong.requests`、`gatewong.attempts` 的 SELECT、INSERT、UPDATE。测试脚本会自动应用迁移。
+完成迁移 `005` 后，给运行账号授予 `gatewong.requests`、`gatewong.attempts` 的 SELECT、INSERT、UPDATE。测试脚本会自动应用迁移。
 
 `POST /v1/chat/completions` 使用与模型列表相同的 Bearer Key。请求使用已授权别名和文本消息。按优先级和权重选择已发布线路，多次尝试共享 120 秒上游等待期限。请求上限 1 MiB，普通响应上限 8 MiB，单个 SSE 事件上限 1 MiB。流式调用可传入 `stream_options.include_usage=true` 请求用量尾帧。用量缺失时数据库保留 NULL。响应头 `x-request-id` 对应请求记录。
 
@@ -101,7 +101,7 @@ curl -N http://127.0.0.1:8080/v1/chat/completions \
 
 ## P6 分时计价与结算
 
-P5 数据库应用 `priv/migrations/006_pricing.sql`。运行账号需要三张价格表和 `cost_entries` 的 SELECT、INSERT，`cost_details` 的 SELECT，以及 `channel_models.price_policy_id` 的 UPDATE。具体授权见 `script/test-pg.sh`。
+本阶段需要迁移 `006`。运行账号需要三张价格表和 `cost_entries` 的 SELECT、INSERT，`cost_details` 的 SELECT，以及 `channel_models.price_policy_id` 的 UPDATE。具体授权见 `priv/db/grants.sql`。
 
 在管理台创建策略，发布版本后将采购策略绑定到渠道模型，将参考策略绑定到别名。单价按每百万 Token 的货币金额输入，使用最多八位小数的非负十进制字符串。默认时区 Asia/Shanghai。每个日期组都须完整覆盖 [0, 1440)，跨午夜拆行。WORKDAY、WEEKEND 优先于 ALL。
 
@@ -113,7 +113,7 @@ P5 数据库应用 `priv/migrations/006_pricing.sql`。运行账号需要三张�
 
 ## P7 加权路由、换线和熔断
 
-在 P6 数据库执行 `priv/migrations/007_routing.sql`。按优先级从小到大分组，组内按正整数权重无放回抽取。管理台查看草稿时模拟一次候选顺序，跳过熔断中的线路。
+本阶段需要迁移 `007`。按优先级从小到大分组，组内按正整数权重无放回抽取。管理台查看草稿时模拟一次候选顺序，跳过熔断中的线路。
 
 每个请求最多尝试两次。连接建立失败或上游明确返回 HTTP 429 时可尝试下一条线路。Retry-After 支持秒数与 HTTP 日期。请求发出后结果未知、参数错误或 SSE 已提交时终止本次调用。401 和 403 触发告警并隔离渠道 30 秒。
 
@@ -123,7 +123,7 @@ P5 数据库应用 `priv/migrations/006_pricing.sql`。运行账号需要三张�
 
 ## P8 限流和月度采购预算
 
-P7 数据库应用 `priv/migrations/008_limits.sql`。运行账号需对 `gatewong.key_limits`、`budget_rules`、`budget_buckets` 和 `reservations` 具有 SELECT、INSERT、UPDATE，对 `budget_status` 具有 SELECT，对 `channel_models.capabilities` 具有 UPDATE。授权示例见 `script/test-pg.sh`。
+本阶段需要迁移 `008`。运行账号需对 `gatewong.key_limits`、`budget_rules`、`budget_buckets` 和 `reservations` 具有 SELECT、INSERT、UPDATE，对 `budget_status` 具有 SELECT，对 `channel_models.capabilities` 具有 UPDATE。授权示例见 `priv/db/grants.sql`。
 
 在管理台展开访问密钥的“限流与月度预算”。限流和预算以 Key ID 为主体，轮换密钥沿用已有额度。管理接口沿用 eadm 会话，修改要求管理员和 CSRF。
 
@@ -134,7 +134,7 @@ P7 数据库应用 `priv/migrations/008_limits.sql`。运行账号需对 `gatewo
 
 ## P9 别名回滚和采购账单核对
 
-已有 P8 数据库需执行 `priv/migrations/009_reconciliation.sql`，为运行账号授予 corrections 表 SELECT、INSERT 及 reconciliation、reviewed_costs 视图 SELECT，见 `script/test-pg.sh`。管理端沿用 eadm 会话，写操作需要管理员和 CSRF 校验。
+完成迁移 `009` 后，为运行账号授予 corrections 表 SELECT、INSERT 及 reconciliation、reviewed_costs 视图 SELECT，见 `priv/db/grants.sql`。管理端沿用 eadm 会话，写操作需要管理员和 CSRF 校验。
 
 - POST `/api/admin/aliases/:id/rollback` 提交 `{"revision":2}`。从该别名历史快照取线路和权重，仅保留当前已启用且通过当前配置探测的渠道。无可用线路返回 409。成功时发布新修订并记录 source_revision，草稿和旧请求保持不变。回滚不会修改渠道状态或价格策略。
 - GET `/api/admin/reconciliation` 返回当前租户最多 200 条采购核对记录，待核对优先。断流有用量时保留暂计金额，无用量时金额未知。超过 5 分钟仍未收尾的尝试也可人工核对，正常转发总时限为 120 秒。请按渠道模型、时间和上游账单确认，系统不会重发请求或自动清零。
@@ -143,7 +143,7 @@ P7 数据库应用 `priv/migrations/008_limits.sql`。运行账号需对 `gatewo
 
 ## P10 运营概览、调用日志与费用统计
 
-P9 数据库先执行 `priv/migrations/010_operations.sql`，运行账号需对 `gatewong.operation_attempts` 有 SELECT 权限。新建开发库和临时测试库自动应用。以下 GET 接口沿用 eadm 管理员或只读会话，仅查询当前租户。
+完成迁移 `010` 后，运行账号需对 `gatewong.operation_attempts` 有 SELECT 权限。新建开发库和临时测试库自动应用。以下 GET 接口沿用 eadm 管理员或只读会话，仅查询当前租户。
 
 - `/api/admin/overview` 返回请求数、尝试数、成功率（百分数）、首字 P95、样本量、已知 Token、缺失用量次数及分币种采购统计。
 - `/api/admin/requests` 按请求开始时间倒序分页。`/api/admin/requests/:id` 返回各次尝试的线路、失败原因、用量来源、原始计价明细和核对后的金额，不返回提示词、响应正文或密钥。
@@ -156,7 +156,7 @@ P9 数据库先执行 `priv/migrations/010_operations.sql`，运行账号需对 
 
 ## P11 后台任务、定时探测与运营日报
 
-P10 数据库先应用 `priv/migrations/011_jobs.sql`，再启动新版。运行账号需要 jobs 表 SELECT、INSERT、UPDATE、DELETE，daily_reports 表 SELECT、INSERT、UPDATE，以及原有 channels 读写权限（包括新增的 probe_until）。即使关闭本节点调度，跨日结算和冲正触发器仍需 jobs 写权限。授权和临时数据库示例见 `script/test-pg.sh`。
+启动新版前需完成迁移 `011`。运行账号需要 jobs 表 SELECT、INSERT、UPDATE、DELETE，daily_reports 表 SELECT、INSERT、UPDATE，以及原有 channels 读写权限（包括新增的 probe_until）。即使关闭本节点调度，跨日结算和冲正触发器仍需 jobs 写权限。授权和临时数据库示例见 `priv/db/grants.sql`。
 
 - 网关监督树默认启动调度进程，沿用 GW_EADM_TENANT。需要单独部署工作节点时，可以在其他节点的 sys.config 中给 gatewong 增加 `{jobs_enabled, false}`。各实例使用 PostgreSQL 时间和业务唯一键，每 20 秒安排任务。每个工作进程串行执行，空闲时每秒查一次。
 - 领取使用 FOR UPDATE SKIP LOCKED，每次生成独立令牌，租约 30 秒。探测和报表聚合在领取事务之外执行。提交时复查令牌和期限，业务结果与任务终态一起提交。失败后分别等待 10 秒、20 秒，最多领取 3 次，超时重领计入次数。工作进程退出后由其他实例在租约到期后接手。外部 GET 探测可能重复，任务不会重发模型调用。
@@ -167,7 +167,7 @@ P10 数据库先应用 `priv/migrations/011_jobs.sql`，再启动新版。运行
 
 ## P12 账单导入与修复任务
 
-已有 P11 数据库执行 `priv/migrations/012_recovery.sql`。运行账号需要 `gatewong.statement_lines` 的 SELECT、INSERT，`gatewong.repair_queue` 的 SELECT，以及 `gatewong.jobs` 的 DELETE，授权示例见 `script/test-pg.sh`。迁移把 jobs 的 kind 扩展到 `repair`，新增 `statement_lines` 表和 `repair_queue` 视图。
+本阶段需要迁移 `012`。运行账号需要 `gatewong.statement_lines` 的 SELECT、INSERT，`gatewong.repair_queue` 的 SELECT，以及 `gatewong.jobs` 的 DELETE，授权示例见 `priv/db/grants.sql`。迁移把 jobs 的 kind 扩展到 `repair`，新增 `statement_lines` 表和 `repair_queue` 视图。
 
 - POST `/api/admin/requests/:id/statement` 接收 `seq`、`channel_id`、`currency`、`amount` 和 `evidence`。`channel_id` 必须属于该尝试的渠道模型，币种须与尝试已确认的币种一致。导入只写入 `statement_lines` 并记审计，不直接改预算；重复提交相同金额、币种和凭据返回原结果，冲突返回 409，已确认的尝试拒绝再次导入。
 - 调度进程按 20 秒安排 `repair` 任务，`repair_queue` 汇集三类待修尝试：超过 5 分钟仍未收尾的孤儿尝试、处于 `held`/`review` 且已有冲正或已知费用的预留，以及尚无冲正的账单行。没有冲正、已知费用或明确拒绝原因的 `review` 预留保持休眠。
@@ -181,7 +181,7 @@ P10 数据库先应用 `priv/migrations/011_jobs.sql`，再启动新版。运行
 
 - 适配器位于 `src/providers/gw_provider_*.erl`，实现 `gw_provider` behaviour：`encode/3` 把 Chat Completions 请求翻译成供应商的路径、请求体和鉴权头，`decode/2` 把非流式响应翻回 Chat Completions，`event/2` 把 SSE 事件翻成 Chat Completions 事件，`{stop, Events}` 表示供应商已结束流。
 - 调用方传入但供应商无法表达的字段（例如 Responses 的 `stop`、`seed` 和惩罚项）返回 400 `unsupported_parameter`，不静默丢弃；该错误不计入熔断。
-- Anthropic 的 system/developer 消息合并为顶层 `system`，未提供 `max_tokens` 时按 4096 兜底；Gemini 的模型放在路径里，system 消息变成 `systemInstruction`，每个分片都带累计 usageMetadata。
+- Anthropic 的 system/developer 消息合并为顶层 `system`，请求和渠道都未指定输出上限时按 4096 兜底；Gemini 的模型放在路径里，system 消息变成 `systemInstruction`，每个分片都带累计 usageMetadata。
 - 渠道探测按协议走各自的 `/models` 路径和鉴权头；`base_url` 已带版本段时不会重复拼接。
 - 每次尝试把供应商响应头里的请求号记入 `attempts.upstream_request_id`，供离线对账使用。
 - `rebar3 eunit` 覆盖四个适配器的编码、解码和事件翻译；`script/test-pg.sh` 用模拟上游分别验证 Anthropic Messages、OpenAI Responses 和 Gemini 三条渠道的流式与非流式调用。
@@ -193,3 +193,57 @@ P10 数据库先应用 `priv/migrations/011_jobs.sql`，再启动新版。运行
 - 账单 CSV 表头为 `channel,currency,request_ref,amount`，`request_ref` 可为空；成本 JSONL 每行一个对象，含 `channel`、`currency`、`request_ref`、`amount`、`day`，可选 `request_id` 和 `seq`。
 - `dune exec reconcile -- --statement statement.csv --gateway costs.jsonl`，退出码 0 表示无差异，1 表示发现差异，2 表示用法或解析错误；`--json` 输出结构化结果。
 - `dune runtest` 覆盖定点解析、匹配器和端到端样例；CI 独立运行，不依赖 Erlang 工具链。
+
+
+## P14 原生协议计费和预算一致性
+
+- 流式事件按字段合并累计用量，重复的累计尾帧不会重复收费。Anthropic 的输入、缓存读写与后续输出合并后计费。缺失字段保留未知，只有明确返回的零值才作为零处理。按量调用缺少完整用量时记 NO_USAGE，费用为 null，需要核对的预留保持 review。
+- 每次尝试优先采用请求指定的 max_tokens 或 max_completion_tokens，两者不能同时指定。未指定时使用已发布候选的 output_token_bound。该值同步用于限流、预算预留和上游请求。换线时使用新候选的配置。硬预算仍要求输入和输出上界均可确定。
+- 路由在预留前排除不支持请求参数的协议。全部候选都不支持时返回 400，不占用预算。
+- 管理台可选择渠道协议。PATCH 省略 protocol 时保持原值，显式变更协议会使旧验证失效，需要重新探测和启用。
+- 不需要数据库迁移。历史账单不会自动改写，旧版本产生的差异需按上游账单核对。
+
+## P15 数据库连接池隔离和恢复
+
+每个网关实例使用独立的 Poolboy 连接池，按需建连，禁用溢出。各池共用原来的 PostgreSQL 地址和运行账号。无需数据库迁移。
+
+| 业务池 | 默认连接数 | 用途 | 满载行为 |
+|---|---:|---|---|
+| online | 6 | 密钥鉴权、限流配置、准入和首次预算预留 | 最多等待 200 ms，取不到连接拒绝新调用 |
+| settlement | 2 | 已准入请求的换线事务与费用结算 | 最多等待 750 ms，收尾保留原有幂等重试 |
+| admin | 2 | eadm 会话、管理读写、运营查询 | 不排队，繁忙时返回 503 |
+| jobs | 2 | 后台调度、巡检、日报、账单修复 | 不排队，交给后续轮询、重试或租约重领 |
+| snapshot | 1 | 配置版本、别名与渠道冷却刷新 | 不排队，保留未过期的 ETS 快照 |
+
+- 每实例默认最多 13 条池内连接，另有 1 条 LISTEN 专用连接。通过 PostgreSQL 的 application_name 区分 gatewong_online、gatewong_settlement、gatewong_admin、gatewong_jobs、gatewong_snapshot 和 gatewong_listener。配置示例见 [部署说明](doc/部署.md)。
+- 快照每秒刷新。刷新池繁忙不清除旧快照，也不延长其 5 秒有效期。未加载、过期或检测到数据库查询失败时，/ready 返回 503。在线池满时 /ready 仍可能返回 200，实际调用必须通过数据库鉴权与预算准入。
+- 连接退出后按需重连。通用数据库访问层不自动重放写事务。收尾按原请求 ID 和尝试序号重试，不重发模型请求。持续故障留下的未结尝试由 P12 扫描处理。
+- 本地运行 `GW_STRESS_ROUNDS=20 HEX_OFFLINE=1 ./script/test-pg.sh`。默认 5 轮，可设 1 到 100 轮。每轮同时发起 6 次普通调用与 6 次 SSE 调用。首轮用 PostgreSQL 咨询锁阻塞管理和后台 SQL，后续轮次直接占满两池。用例核对成功请求、采购费用、预算支出和预留余额，并在 Common Test 的 catalog_lifecycle 日志输出端到端延迟。另测快照过期、数据库连接中断、重新连接与重复结算。
+
+## P16 数据库版本与备份恢复
+
+在源码目录用独立迁移账号运行 [script/db.sh](script/db.sh)，显式设置 `PGHOST`、`PGUSER`、`PGDATABASE`。应用进程不执行迁移。新库用 `up` 初始化，已有库先备份。未登记且主键已是现行格式的旧库需要 `baseline N` 核对结构并登记已完成的版本。N 是 SQL 文件序号，与开发阶段编号无关。
+
+- `status` 核对本地 SHA-256 清单、数据库历史和待执行版本。`verify` 还校验已登记版本的实际结构。待升级版本显示为 `pending`。
+- `up [N]` 持事务级互斥锁，只执行缺少的后续版本。DDL、版本记录和最终结构校验在同一事务内完成。拒绝降级。
+- `backup DIR` 创建新目录。`restore DIR` 只允许恢复到没有 `gatewong` schema 的库。未登记的旧备份使用 `restore DIR N`。范围、密钥和权限见[部署说明](doc/部署.md#6-升级与恢复p16)。
+- 新增迁移须按序号追加，保持首行 `BEGIN;`、末行 `COMMIT;`，内部不切换事务。对象名使用 `gatewong.` 前缀，以便在隔离 schema 中重建对照结构。只追加新文件的摘要，例如在 `priv/migrations` 下执行 `shasum -a 256 015_example.sql >> SHA256SUMS`，提交前审核清单差异。
+- `./script/test-pg.sh` 自动验证旧库接管、并发升级、回滚、篡改检测，以及模拟上游调用后全表数据和序列的恢复。
+
+## P17 早期文本主键迁移
+
+早期文本主键库（012、013）使用 `./script/db.sh migrate-text 运行角色 [旧库备份目录]`。推荐先在新库从备份演练，详见[迁移操作与核对](doc/部署.md#9-早期文本主键迁移p17)。现行主键库仍用 `up`，014 仅新增受限的 `gatewong.legacy_ids` 对照表。
+
+迁移复用 `gw_upstream` 解密和重新加密渠道凭证，转换业务主键、请求号、外键、历史候选和冻结价格，重新生成快照。保留审计原始详情、外部账单证据和厂商请求号。历史审计与旧日志可按表名、旧 ID 查询新 ID。
+
+## P18 旧库预检、隔离演练和迁移核对
+
+针对 P17 支持的 012、013 文本主键库，先按[部署说明](doc/部署.md#10-迁移预检演练与核对p18)准备密钥、角色和同一实例上的空演练库。以下命令在源码目录运行，`PGDATABASE` 指向旧库。
+
+```sh
+rebar3 compile
+./script/db.sh preflight-text "$HOME/gatewong-before.tsv"
+./script/db.sh rehearse-text user_gw gatewong_scratch
+```
+
+预检核对结构、密钥、关联、账单和预算。演练只用 `pg_dump` 读取源库，在独立库中完成恢复、转换、核对和授权后回滚。正式迁移仍使用 `migrate-text`，提交前自动核对 25 张旧表的业务数据。切换流量前将 `PGDATABASE` 指向迁移目标，运行 `./script/db.sh check-text "$HOME/gatewong-before.tsv"` 与停写后的预检报告比对。

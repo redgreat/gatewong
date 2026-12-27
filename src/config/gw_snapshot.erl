@@ -93,15 +93,17 @@ handle_info(refresh, State) ->
 %%====================================================================
 
 %% @doc
-%% 从库里取最新快照写入 ETS，同时记录有效期；取不到时清掉旧快照。
+%% 从库里取最新快照写入 ETS，同时记录有效期；池忙时不延长旧快照有效期，确认数据库故障时立即失效。
 %% @end
 refresh() ->
     case gw_db:snapshot() of
         {ok, Version, Config, Cooling} ->
             ExpiresAt = erlang:monotonic_time(millisecond) + 5000,
             ets:insert(?MODULE, [{current, Version, Config, ExpiresAt}, {cooling, Cooling}]);
+        busy ->
+            ok;
         unavailable ->
-            ets:delete(?MODULE, current)
+            ets:delete_all_objects(?MODULE)
     end.
 
 %%====================================================================

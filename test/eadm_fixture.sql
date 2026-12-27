@@ -44,4 +44,3 @@ GRANT SELECT (id, rolestatus, deleted)
     ON eadm_fixture.eadm_role TO gatewong_test_reader;
 GRANT SELECT (userid, roleid, deleted)
     ON eadm_fixture.eadm_userrole TO gatewong_test_reader;
-GRANT SELECT, INSERT, DELETE ON gatewong.admin_sessions TO gatewong_test_reader;

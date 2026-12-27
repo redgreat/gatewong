@@ -93,7 +93,22 @@ test_pg(Socket, Config) ->
     try
         wait_snapshot({ok, 0, #{}}),
         {200, _, #{<<"status">> := <<"ready">>}} = json_get("/ready", Config),
-        {ok, 1} = epgsql:squery(Admin, "UPDATE gatewong.snapshot SET version = 1"),
+        gw_pool_pressure:hold(
+            [gw_db_pool, gw_settlement_pool, gw_admin_pool, gw_jobs_pool], fun() ->
+                {ok, 1} = epgsql:squery(Admin, "UPDATE gatewong.snapshot SET version = 1"),
+                wait_snapshot({ok, 1, #{}})
+            end
+        ),
+        gw_pool_pressure:hold([gw_snapshot_pool], fun() ->
+            busy = gw_db:snapshot(),
+            gw_snapshot:wake(),
+            _ = sys:get_state(gw_snapshot),
+            {ok, 1, #{}} = gw_snapshot:current(),
+            {200, _, _} = json_get("/ready", Config),
+            wait_snapshot(unavailable),
+            {503, _, _} = json_get("/ready", Config)
+        end),
+        gw_snapshot:wake(),
         wait_snapshot({ok, 1, #{}}),
         {ok, [], []} = epgsql:squery(
             Admin, "ALTER TABLE gatewong.snapshot RENAME TO offline_snapshot"

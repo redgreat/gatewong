@@ -129,7 +129,7 @@ schedule(Tenant) ->
         "    SELECT $1,'probe:'||id||':'||config_version||':'||floor(extract(epoch FROM now())/300),\n"
         "           'probe',id,config_version FROM gatewong.channels\n"
         "    WHERE status='active' AND verified_version=config_version ORDER BY id ON CONFLICT DO NOTHING",
-    gw_db:query(Sql, [Tenant]).
+    gw_db:query(jobs, Sql, [Tenant]).
 
 %% @doc
 %% 认领一个到期任务：先把租约过期且已重试 3 次的任务判为失败，
@@ -150,7 +150,7 @@ claim(Tenant) ->
         "    UPDATE gatewong.jobs j SET state='running',lease_token=$2,lease_until=now()+interval '30 seconds',\n"
         "        attempts=attempts+1 FROM due WHERE j.tenant_id=$1 AND j.job_key=due.job_key\n"
         "    RETURNING j.job_key,j.kind,j.channel_id,j.config_version,j.report_day",
-    case gw_db:query(Sql, [Tenant, Token]) of
+    case gw_db:query(jobs, Sql, [Tenant, Token]) of
         {ok, 1, _, [{Key, Kind, Id, Version, Day}]} ->
             {ok, #{
                 tenant => Tenant,
@@ -178,11 +178,11 @@ execute(Job) ->
         catch
             _:_ -> {error, <<"execution_failed">>}
         end,
-    case gw_db:transaction(fun(Conn) -> commit(Conn, Job, Result) end) of
+    case gw_db:transaction(jobs, fun(Conn) -> commit(Conn, Job, Result) end) of
         {rollback, stale} ->
             stale;
         {rollback, _} when Result =:= repair ->
-            gw_db:transaction(fun(Conn) -> commit(Conn, Job, {error, <<"repair_failed">>}) end);
+            gw_db:transaction(jobs, fun(Conn) -> commit(Conn, Job, {error, <<"repair_failed">>}) end);
         {rollback, _} ->
             unavailable;
         Status ->
@@ -201,7 +201,9 @@ perform(#{kind := <<"repair">>}) ->
     repair;
 perform(#{kind := <<"daily">>, tenant := Tenant, day := Day}) ->
     {Sql, Params} = gw_reports:query(overview, Tenant, #{<<"date">> => Day}),
-    {ok, _, [{Summary}]} = gw_db:query(["SELECT row_to_json(t)::text FROM (", Sql, ") t"], Params),
+    {ok, _, [{Summary}]} = gw_db:query(
+        jobs, ["SELECT row_to_json(t)::text FROM (", Sql, ") t"], Params
+    ),
     {daily, Summary};
 perform(#{
     kind := <<"probe">>, id := Id, version := Version, tenant := Tenant, key := Key, token := Token
@@ -211,7 +213,7 @@ perform(#{
         "        FROM gatewong.channels WHERE id=$1 AND config_version=$2 AND verified_version=$2 AND status='active'\n"
         "          AND EXISTS (SELECT 1 FROM gatewong.jobs WHERE tenant_id=$3 AND job_key=$4\n"
         "                      AND lease_token=$5 AND lease_until>now())",
-    case gw_db:query(Sql, [Id, Version, Tenant, Key, Token]) of
+    case gw_db:query(jobs, Sql, [Id, Version, Tenant, Key, Token]) of
         {ok, _, []} ->
             skipped;
         {ok, _, [{Url, Cipher, Nonce, KeyVersion, Generation, Protocol}]} ->

@@ -22,7 +22,7 @@
 %%%===================================================================
 %%% 导出
 %%%===================================================================
--export([encode/3, decode/2, event/2, request_id_header/0, version/0, auth/1]).
+-export([unsupported/1, encode/3, decode/2, event/2, request_id_header/0, version/0, auth/1]).
 
 %%====================================================================
 %% API 函数
@@ -44,7 +44,9 @@ auth(Secret) ->
 %%% 宏定义
 %%%===================================================================
 -define(DEFAULT_MAX_TOKENS, 4096).
--define(MAPPED, [<<"temperature">>, <<"top_p">>, <<"max_tokens">>, <<"stop">>]).
+-define(MAPPED, [
+    <<"temperature">>, <<"top_p">>, <<"max_tokens">>, <<"max_completion_tokens">>, <<"stop">>
+]).
 -define(PASSTHROUGH, [<<"model">>, <<"messages">>, <<"stream">>, <<"stream_options">>]).
 
 %%====================================================================
@@ -56,14 +58,18 @@ auth(Secret) ->
 %% 出现无法表达的字段时返回 {error, {unsupported_parameter, 字段列表}}，而不是静默丢弃。
 %% @end
 encode(Payload, Model, Secret) ->
-    case maps:keys(maps:without(?PASSTHROUGH ++ ?MAPPED, Payload)) of
+    case unsupported(Payload) of
         [] ->
             {System, Messages} = split(maps:get(<<"messages">>, Payload), <<>>, []),
             Body = maps:fold(
                 fun map/3,
                 #{
                     <<"model">> => Model,
-                    <<"max_tokens">> => maps:get(<<"max_tokens">>, Payload, ?DEFAULT_MAX_TOKENS),
+                    <<"max_tokens">> => maps:get(
+                        <<"max_tokens">>,
+                        Payload,
+                        maps:get(<<"max_completion_tokens">>, Payload, ?DEFAULT_MAX_TOKENS)
+                    ),
                     <<"messages">> => Messages,
                     <<"stream">> => maps:get(<<"stream">>, Payload, false)
                 },
@@ -89,6 +95,7 @@ encode(Payload, Model, Secret) ->
 %% temperature 与 top_p 同名直传、其余字段忽略。
 %% @end
 map(<<"max_tokens">>, _, Acc) -> Acc;
+map(<<"max_completion_tokens">>, _, Acc) -> Acc;
 map(<<"stop">>, V, Acc) -> Acc#{<<"stop_sequences">> => stop_sequences(V)};
 map(Key, V, Acc) when Key =:= <<"temperature">>; Key =:= <<"top_p">> -> Acc#{Key => V};
 map(_, _, Acc) -> Acc.
@@ -170,9 +177,22 @@ finish(_) -> <<"stop">>.
 %% 把 Anthropic 的 input/output 令牌数换算成 Chat Completions 的 usage 字段；不是映射时返回空映射。
 %% @end
 usage(U) when is_map(U) ->
-    I = maps:get(<<"input_tokens">>, U, 0),
-    O = maps:get(<<"output_tokens">>, U, 0),
-    #{<<"prompt_tokens">> => I, <<"completion_tokens">> => O, <<"total_tokens">> => I + O};
+    Read = maps:get(<<"cache_read_input_tokens">>, U, 0),
+    Write = maps:get(<<"cache_creation_input_tokens">>, U, 0),
+    Input =
+        case maps:get(<<"input_tokens">>, U, null) of
+            I when
+                is_integer(I), I >= 0, is_integer(Read), Read >= 0, is_integer(Write), Write >= 0
+            ->
+                I + Read + Write;
+            _ ->
+                null
+        end,
+    Counts = gw_usage:native(Input, maps:get(<<"output_tokens">>, U, null), null),
+    case maps:is_key(<<"input_tokens">>, U) andalso (Read =/= 0 orelse Write =/= 0) of
+        true -> Counts#{<<"cache_read_tokens">> => Read, <<"cache_write_tokens">> => Write};
+        false -> Counts
+    end;
 usage(_) ->
     #{}.
 
@@ -220,3 +240,6 @@ event(_, _) ->
 %% @end
 request_id_header() ->
     <<"request-id">>.
+
+%% @doc 返回无法转发的请求字段。
+unsupported(Payload) -> maps:keys(maps:without(?PASSTHROUGH ++ ?MAPPED, Payload)).

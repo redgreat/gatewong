@@ -21,6 +21,7 @@
   let feedback = $state('');
   let error = $state('');
 
+  const protocols = {openai_compatible:'OpenAI Chat', openai_responses:'OpenAI Responses', anthropic_messages:'Anthropic Messages', gemini:'Gemini'};
   const states = { pending: '待验证', active: '已启用', disabled: '已停用' };
   const errors = {
     invalid_periods: '每组时段须连续覆盖 0 到 1440 分钟。价格须为非负数，最多 8 位小数。',
@@ -130,6 +131,7 @@
 
   async function updateChannel(data) {
     if (!data.secret) delete data.secret;
+    if (data.protocol === channel.protocol) delete data.protocol;
     channel = await api('channels/' + channel.id, 'PATCH', data);
     references = null;
     await refresh();
@@ -169,6 +171,9 @@
           <option value="">选择供应商</option>
           {#each providers as item (item.id)}<option value={item.id}>{item.name}</option>{/each}
         </select></label>
+        <label>协议<select name="protocol">
+          {#each Object.entries(protocols) as [value, label]}<option {value}>{label}</option>{/each}
+        </select></label>
         <label>渠道名称<input name="name" required maxlength="100"></label>
         <label>上游地址<input name="base_url" type="url" required maxlength="512"></label>
         <label>上游密钥<input name="secret" type="password" autocomplete="off" required></label>
@@ -184,10 +189,13 @@
     </ul>
     {#if channel}
       <h3>{channel.name}</h3>
-      <p>{channel.base_url} · {states[channel.status]}</p>
+      <p>{protocols[channel.protocol]} · {channel.base_url} · {states[channel.status]}</p>
       {#key channel.base_url + channel.name + channel.config_version}
         {#if canWrite}
           <form onsubmit={(event) => submit(event, updateChannel)}>
+            <label>协议<select name="protocol" value={channel.protocol}>
+              {#each Object.entries(protocols) as [value, label]}<option {value}>{label}</option>{/each}
+            </select></label>
             <label>渠道名称<input name="name" value={channel.name} required></label>
             <label>上游地址<input name="base_url" type="url" value={channel.base_url} required></label>
             <label>新密钥<input name="secret" type="password" autocomplete="off"></label>

@@ -22,7 +22,7 @@
 %%%===================================================================
 %%% 导出
 %%%===================================================================
--export([encode/3, decode/2, event/2, request_id_header/0, version/0, auth/1]).
+-export([unsupported/1, encode/3, decode/2, event/2, request_id_header/0, version/0, auth/1]).
 
 %%====================================================================
 %% API 函数
@@ -55,7 +55,7 @@ auth(Secret) ->
 %% 出现无法表达的字段时返回 {error, {unsupported_parameter, 字段列表}}。
 %% @end
 encode(Payload, Model, Secret) ->
-    case maps:keys(maps:without(?PASSTHROUGH ++ ?MAPPED, Payload)) of
+    case unsupported(Payload) of
         [] ->
             Body = maps:fold(
                 fun map/3,
@@ -154,13 +154,20 @@ finish(_) -> <<"stop">>.
 %% 把 Responses API 的 input/output 令牌数换算成 Chat Completions 的 usage；不是映射时返回空映射。
 %% @end
 usage(U) when is_map(U) ->
-    I = maps:get(<<"input_tokens">>, U, 0),
-    O = maps:get(<<"output_tokens">>, U, 0),
-    #{
-        <<"prompt_tokens">> => I,
-        <<"completion_tokens">> => O,
-        <<"total_tokens">> => maps:get(<<"total_tokens">>, U, I + O)
-    };
+    Counts = gw_usage:native(
+        maps:get(<<"input_tokens">>, U, null),
+        maps:get(<<"output_tokens">>, U, null),
+        maps:get(<<"total_tokens">>, U, null)
+    ),
+    Cached =
+        case maps:get(<<"input_tokens_details">>, U, null) of
+            #{<<"cached_tokens">> := N} -> Counts#{<<"cache_read_tokens">> => N};
+            _ -> Counts
+        end,
+    case maps:get(<<"output_tokens_details">>, U, null) of
+        #{<<"reasoning_tokens">> := R} -> Cached#{<<"reasoning_tokens">> => R};
+        _ -> Cached
+    end;
 usage(_) ->
     #{}.
 
@@ -199,3 +206,6 @@ event(_, _) ->
 %% @end
 request_id_header() ->
     <<"x-request-id">>.
+
+%% @doc 返回无法转发的请求字段。
+unsupported(Payload) -> maps:keys(maps:without(?PASSTHROUGH ++ ?MAPPED, Payload)).

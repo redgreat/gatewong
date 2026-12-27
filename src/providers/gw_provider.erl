@@ -54,6 +54,9 @@
 %% @end
 -callback version() -> binary().
 
+%% @doc 在申请预算前排除无法表达请求参数的渠道。
+-callback unsupported(map()) -> [binary()].
+
 %% @doc
 %% 返回裸 GET 请求（渠道探测用）需要的凭证头。
 %% @end

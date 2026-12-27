@@ -51,7 +51,7 @@ authenticate(Tenant, Schema, Login, Password, Secret) ->
         Schema,
         ".eadm_user WHERE tenantid = $1 AND loginname = $2 LIMIT 2"
     ],
-    case gw_db:query(Sql, [Tenant, Login]) of
+    case gw_db:query(admin, Sql, [Tenant, Login]) of
         {ok, _, [{Id, Stored, 0, false}]} ->
             case verify(Password, Stored, Secret) of
                 true ->
@@ -93,7 +93,7 @@ create_session(Tenant, #{id := Id} = User) ->
         "INSERT INTO gatewong.admin_sessions\n"
         "           (token_digest, user_id, tenant_id, csrf_token, expires_at)\n"
         "           VALUES ($1, $2, $3, $4, now() + $5::integer * interval '1 second')",
-    case gw_db:query(Sql, [digest(Token), Id, Tenant, CSRF, ?SESSION_SECONDS]) of
+    case gw_db:query(admin, Sql, [digest(Token), Id, Tenant, CSRF, ?SESSION_SECONDS]) of
         {ok, 1} -> {ok, Token, ?SESSION_SECONDS, User#{csrf_token => CSRF}};
         _ -> {error, unavailable}
     end.
@@ -133,7 +133,7 @@ load_session(Token, Tenant, Schema) ->
         " WHERE s.token_digest = $1 AND s.tenant_id = $2 AND s.expires_at > now()\n"
         "             AND u.userstatus = 0 AND NOT u.deleted"
     ],
-    case gw_db:query(Sql, [digest(Token), Tenant]) of
+    case gw_db:query(admin, Sql, [digest(Token), Tenant]) of
         {ok, _, []} ->
             {error, unauthenticated};
         {ok, _, [{Id, Login, Name, CSRF, _} | _] = Rows} ->
@@ -154,7 +154,7 @@ identity(Tenant, Schema, Id) ->
         role_join(Schema),
         " WHERE u.id = $1 AND u.tenantid = $2 AND u.userstatus = 0 AND NOT u.deleted"
     ],
-    case gw_db:query(Sql, [Id, Tenant]) of
+    case gw_db:query(admin, Sql, [Id, Tenant]) of
         {ok, _, []} ->
             {error, unauthenticated};
         {ok, _, [{Id, Login, Name, _} | _] = Rows} ->
@@ -245,7 +245,7 @@ logout(Token, CSRF) when
     Sql =
         "DELETE FROM gatewong.admin_sessions\n"
         "           WHERE token_digest = $1 AND csrf_token = $2 AND expires_at > now()",
-    case gw_db:query(Sql, [digest(Token), CSRF]) of
+    case gw_db:query(admin, Sql, [digest(Token), CSRF]) of
         {ok, 1} -> ok;
         {ok, 0} -> {error, csrf};
         _ -> {error, unavailable}

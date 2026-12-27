@@ -22,12 +22,14 @@
 %%%===================================================================
 %%% 导出
 %%%===================================================================
--export([encode/3, decode/2, event/2, request_id_header/0, version/0, auth/1]).
+-export([unsupported/1, encode/3, decode/2, event/2, request_id_header/0, version/0, auth/1]).
 
 %%%===================================================================
 %%% 宏定义
 %%%===================================================================
--define(MAPPED, [<<"temperature">>, <<"top_p">>, <<"max_tokens">>, <<"stop">>]).
+-define(MAPPED, [
+    <<"temperature">>, <<"top_p">>, <<"max_tokens">>, <<"max_completion_tokens">>, <<"stop">>
+]).
 -define(PASSTHROUGH, [<<"model">>, <<"messages">>, <<"stream">>, <<"stream_options">>]).
 
 %%====================================================================
@@ -51,7 +53,7 @@ auth(Secret) ->
 %% 出现无法表达的字段时返回 {error, {unsupported_parameter, 字段列表}}。
 %% @end
 encode(Payload, Model, Secret) ->
-    case maps:keys(maps:without(?PASSTHROUGH ++ ?MAPPED, Payload)) of
+    case unsupported(Payload) of
         [] ->
             {System, Contents} = split(maps:get(<<"messages">>, Payload), <<>>, []),
             Body0 = #{<<"contents">> => Contents},
@@ -95,6 +97,7 @@ config(Payload) ->
             {<<"temperature">>, <<"temperature">>, fun identity/1},
             {<<"top_p">>, <<"topP">>, fun identity/1},
             {<<"max_tokens">>, <<"maxOutputTokens">>, fun identity/1},
+            {<<"max_completion_tokens">>, <<"maxOutputTokens">>, fun identity/1},
             {<<"stop">>, <<"stopSequences">>, fun stop_sequences/1}
         ],
         maps:is_key(In, Payload)
@@ -201,13 +204,20 @@ reason(_) -> <<"stop">>.
 %% 把 Gemini 的令牌计数字段换算成 Chat Completions 的 usage；不是映射时返回空映射。
 %% @end
 usage(U) when is_map(U) ->
-    I = maps:get(<<"promptTokenCount">>, U, 0),
-    O = maps:get(<<"candidatesTokenCount">>, U, 0),
-    #{
-        <<"prompt_tokens">> => I,
-        <<"completion_tokens">> => O,
-        <<"total_tokens">> => maps:get(<<"totalTokenCount">>, U, I + O)
-    };
+    Thoughts = maps:get(<<"thoughtsTokenCount">>, U, 0),
+    Output =
+        case maps:get(<<"candidatesTokenCount">>, U, null) of
+            O when is_integer(O), O >= 0, is_integer(Thoughts), Thoughts >= 0 -> O + Thoughts;
+            _ -> null
+        end,
+    Counts = gw_usage:native(
+        maps:get(<<"promptTokenCount">>, U, null), Output, maps:get(<<"totalTokenCount">>, U, null)
+    ),
+    Extra = #{
+        <<"cache_read_tokens">> => maps:get(<<"cachedContentTokenCount">>, U, null),
+        <<"reasoning_tokens">> => maps:get(<<"thoughtsTokenCount">>, U, null)
+    },
+    maps:merge(Counts, maps:filter(fun(_, V) -> is_integer(V) andalso V >= 0 end, Extra));
 usage(_) ->
     #{}.
 
@@ -273,3 +283,6 @@ usage_event(_) -> skip.
 %% @end
 request_id_header() ->
     <<"x-goog-request-id">>.
+
+%% @doc 返回无法转发的请求字段。
+unsupported(Payload) -> maps:keys(maps:without(?PASSTHROUGH ++ ?MAPPED, Payload)).

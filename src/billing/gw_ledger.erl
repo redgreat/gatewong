@@ -24,7 +24,7 @@
 %% 结算一次尝试并结束请求。开启独立事务并取行锁，失败时返回 error。
 %% @end
 settle(Call, Status) ->
-    case gw_db:transaction(fun(Conn) -> settle_locked(Conn, Call, Status, true) end) of
+    case gw_db:transaction(settlement, fun(Conn) -> settle_locked(Conn, Call, Status, true) end) of
         ok -> ok;
         _ -> error
     end.
@@ -39,7 +39,7 @@ switch(#{id := Id, seq := 1} = Call, Candidate) ->
         <<"channel_model_id">> := Model,
         <<"config_version">> := Version
     } = Candidate,
-    gw_db:transaction(fun(Conn) ->
+    gw_db:transaction(settlement, fun(Conn) ->
         ok = settle_locked(Conn, Call, failed, false),
         Sql =
             "WITH next AS (\n"

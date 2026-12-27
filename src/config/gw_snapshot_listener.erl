@@ -53,7 +53,7 @@ init([]) ->
 %% 失败或断开都走 reconnect/0 重试。
 %% @end
 handle_info(connect, undefined) ->
-    case gw_db:connect([{async, self()}]) of
+    case gw_db:connect([{async, self()}, {application_name, "gatewong_listener"}]) of
         {ok, Conn} ->
             case epgsql:squery(Conn, "LISTEN gatewong_snapshot") of
                 {ok, [], []} ->

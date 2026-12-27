@@ -267,10 +267,18 @@ catalog_lifecycle(Config) ->
     os:putenv("GW_CHANNEL_KEY_VERSION", "1"),
     os:putenv(
         "GW_CHANNEL_KEYS",
-        binary_to_list(iolist_to_binary(json:encode(#{<<"1">> => base64:encode(<<0:256>>)})))
+        binary_to_list(
+            iolist_to_binary(
+                json:encode(#{
+                    <<"1">> => base64:encode(<<0:256>>),
+                    <<"2">> => base64:encode(binary:copy(<<1>>, 32))
+                })
+            )
+        )
     ),
     os:putenv("GW_EADM_SECRET_KEY", "fixture-secret"),
     try
+        verify_migrated_channel(list_to_binary(Origin)),
         verify_catalog(Config, list_to_binary(Origin))
     after
         cowboy:stop_listener(gw_test_upstream),
@@ -292,6 +300,19 @@ catalog_lifecycle(Config) ->
 %% 内部函数
 
 %%====================================================================
+
+%% 用迁移后实际落库的密文探测模拟上游，并确认旧 ID 已无法通过认证。
+verify_migrated_channel(Origin) ->
+    Path = filename:join(os:getenv("GW_TEST_PG_SOCKET"), "rekeyed"),
+    {ok, Data} = file:read_file(Path),
+    [Id, C, N] = binary:split(string:trim(Data), <<"|">>, [global]),
+    Cipher = binary:decode_hex(C),
+    Nonce = binary:decode_hex(N),
+    {error, encryption_unavailable} = gw_upstream:decrypt(
+        <<"0123456789abcdef0123456789abcdef">>, Cipher, Nonce, 2
+    ),
+    {ok, Secret} = gw_upstream:decrypt(Id, Cipher, Nonce, 2),
+    ok = gw_upstream:probe(Origin, Secret, <<"openai_compatible">>).
 
 %% @doc
 %% 目录用例主体：鉴权、供应商与渠道创建、探测与激活、别名发布、密钥与费率、故障转移与任务调度。
@@ -389,6 +410,7 @@ verify_catalog(Config, Origin) ->
     LiveToken = verify_keys(Config, Auth, Alias),
     verify_prices(Config, Auth, Model, Alias),
     verify_limits(Config, Auth, Alias),
+    verify_pool_pressure(Config, Auth, Alias),
     verify_recovery(Config, Auth, Alias, Channel),
     verify_chat(Config, LiveToken, Auth),
     verify_native(Config, Origin, Auth),
@@ -577,6 +599,7 @@ init(Req, {anthropic, Parent}) ->
     {ok, Body, Req1} = cowboy_req:read_body(Req),
     #{<<"model">> := Model, <<"messages">> := [#{<<"content">> := Text}], <<"stream">> := Stream} =
         json:decode(Body),
+    Parent ! {native_bound, maps:get(<<"max_tokens">>, json:decode(Body))},
     Parent ! {anthropic_hit, Model, Text},
     Reply =
         case Stream of
@@ -613,6 +636,15 @@ init(Req, {anthropic, Parent}) ->
                     R
                 ),
                 cowboy_req:stream_body(<<"data: {\"type\":\"message_stop\"}\n\n">>, fin, R);
+            false when Text =:= <<"missing">> ->
+                cowboy_req:reply(
+                    200,
+                    #{<<"content-type">> => <<"application/json">>},
+                    json:encode(#{
+                        <<"content">> => [#{<<"type">> => <<"text">>, <<"text">> => <<"ok">>}]
+                    }),
+                    Req1
+                );
             false ->
                 cowboy_req:reply(
                     200,
@@ -633,6 +665,7 @@ init(Req, {responses, Parent}) ->
     <<"Bearer test-channel-key">> = cowboy_req:header(<<"authorization">>, Req),
     {ok, Body, Req1} = cowboy_req:read_body(Req),
     #{<<"input">> := Input, <<"stream">> := Stream} = json:decode(Body),
+    Parent ! {native_bound, maps:get(<<"max_output_tokens">>, json:decode(Body))},
     Parent ! {responses_hit, Input},
     Reply =
         case Stream of
@@ -691,6 +724,11 @@ init(Req, {gemini, Parent}) ->
         {<<"POST">>, <<"test-channel-key">>} ->
             {ok, Body, Req1} = cowboy_req:read_body(Req),
             #{<<"contents">> := Contents} = json:decode(Body),
+            Parent !
+                {native_bound,
+                    maps:get(
+                        <<"maxOutputTokens">>, maps:get(<<"generationConfig">>, json:decode(Body))
+                    )},
             Parent ! {gemini_hit, Contents},
             Part = #{<<"text">> => ?NATIVE_TEXT},
             Candidate = #{
@@ -912,6 +950,12 @@ verify_protocol(Config, Origin, Auth, Protocol, UpstreamModel, AliasName) ->
     Path = "channels/" ++ binary_to_list(Channel),
     {200, _, #{<<"ok">> := true}} = call(post, Path ++ "/test", Auth, #{}, Config),
     {200, _, #{<<"status">> := <<"active">>}} = call(post, Path ++ "/activate", Auth, #{}, Config),
+    {200, _, #{
+        <<"protocol">> := Protocol,
+        <<"status">> := <<"active">>,
+        <<"config_version">> := 1,
+        <<"verified_version">> := 1
+    }} = call(patch, Path, Auth, #{name => <<Name/binary, "-edited">>}, Config),
     {201, _, #{<<"id">> := Model}} = call(
         post,
         Path ++ "/models",
@@ -919,6 +963,17 @@ verify_protocol(Config, Origin, Auth, Protocol, UpstreamModel, AliasName) ->
         #{upstream_model => UpstreamModel},
         Config
     ),
+    MPath = "channel-models/" ++ binary_to_list(Model),
+    {200, _, _} = call(
+        put,
+        MPath ++ "/token-bounds",
+        Auth,
+        #{input_token_bound => 1200, output_token_bound => 300},
+        Config
+    ),
+    {200, _, Policies} = call(get, "price-policies", Auth, #{}, Config),
+    [Price] = [P || #{<<"id">> := P, <<"name">> := <<"primary">>} <- Policies],
+    {200, _, _} = call(put, MPath ++ "/price-policy", Auth, #{policy_id => Price}, Config),
     {201, _, #{<<"id">> := Alias}} = call(post, "aliases", Auth, #{name => AliasName}, Config),
     AliasPath = "aliases/" ++ binary_to_list(Alias),
     {200, _, _} = call(
@@ -937,29 +992,107 @@ verify_protocol(Config, Origin, Auth, Protocol, UpstreamModel, AliasName) ->
         #{owner_id => Owner, project => <<"native">>, alias_ids => [Alias]},
         Config
     ),
-    {200, _, Body} = chat(Config, Token, <<"plain">>, AliasName),
+    KPath = key_path(Token),
+    budget(Config, Auth, KPath, <<"CNY">>, <<"0.02099999">>),
+    {429, _, _} = chat(Config, Token, <<"plain">>, AliasName),
+    budget(Config, Auth, KPath, <<"CNY">>, <<"1">>),
+    {400, _, _} = chat(Config, Token, <<"plain">>, AliasName, #{seed => 1}),
+    {200, _, [#{<<"reserved">> := <<"0">>}]} = call(get, KPath ++ "/budgets", Auth, #{}, Config),
+    {200, PlainH, Body} = chat(Config, Token, <<"plain">>, AliasName),
+    verify_native_cost(PlainH, 300, <<"0.02100000">>, Auth, Config),
     #{<<"model">> := AliasName} = json:decode(Body),
     ?assertNotEqual(nomatch, binary:match(Body, ?NATIVE_TEXT)),
-    {200, _, Stream} = chat(Config, Token, <<"stream">>, AliasName),
+    {200, StreamH, Stream} = chat(Config, Token, <<"stream">>, AliasName, #{
+        max_completion_tokens => 100
+    }),
+    verify_native_cost(StreamH, 100, <<"0.01500000">>, Auth, Config),
+    Frames = [
+        json:decode(D)
+     || <<"data: ", D/binary>> <- binary:split(Stream, <<"\n\n">>, [global]), D =/= <<"[DONE]">>
+    ],
+    ?assertMatch(
+        #{<<"prompt_tokens">> := 3, <<"completion_tokens">> := 2, <<"total_tokens">> := 5},
+        lists:last([U || #{<<"usage">> := U} <- Frames])
+    ),
+    case Protocol of
+        <<"anthropic_messages">> ->
+            {200, MissingH, _} = chat(Config, Token, <<"missing">>, AliasName, #{max_tokens => 50}),
+            receive
+                {native_bound, 50} -> ok
+            after 1000 -> ct:fail(missing_limit)
+            end,
+            {200, _, [#{<<"status">> := <<"NO_USAGE">>, <<"amount">> := null}, _]} = costs(
+                MissingH, Auth, Config
+            ),
+            {200, _, [#{<<"reserved">> := <<"0.01350000">>, <<"spent">> := <<"0.00018000">>}]} =
+                call(get, KPath ++ "/budgets", Auth, #{}, Config),
+            {200, _, #{<<"pending_count">> := 1}} = call(
+                get,
+                "overview?request_id=" ++ proplists:get_value("x-request-id", MissingH),
+                Auth,
+                #{},
+                Config
+            );
+        _ ->
+            ok
+    end,
     ?assertNotEqual(nomatch, binary:match(Stream, ?NATIVE_TEXT)),
     ?assertNotEqual(nomatch, binary:match(Stream, <<"data: [DONE]">>)),
     %% 后续断言要求目录里没有已发布别名、也没有激活渠道，因此定时巡检集合为空。
     {200, _, #{<<"published">> := false}} = call(post, AliasPath ++ "/disable", Auth, #{}, Config),
     wait_catalog(fun(A) -> not maps:is_key(AliasName, A) end, 40),
+    {200, _, #{
+        <<"protocol">> := <<"openai_compatible">>,
+        <<"config_version">> := 2,
+        <<"verified_version">> := null,
+        <<"status">> := <<"pending">>
+    }} =
+        call(patch, Path, Auth, #{protocol => <<"openai_compatible">>}, Config),
+    {409, _, _} = call(post, Path ++ "/activate", Auth, #{}, Config),
     {200, _, #{<<"status">> := <<"disabled">>}} = call(post, Path ++ "/disable", Auth, #{}, Config).
 
 %% @doc
 %% 向 /v1/chat/completions 发一次请求，按文本决定是否流式。
 %% @end
 chat(Config, Token, Text, Model) ->
+    chat(Config, Token, Text, Model, #{}).
+
+verify_native_cost(Headers, Limit, Reserved, Auth, Config) ->
+    receive
+        {native_bound, N} -> ?assertEqual(Limit, N)
+    after 1000 -> ct:fail(no_limit)
+    end,
+    Id = list_to_integer(proplists:get_value("x-request-id", Headers)),
+    {ok, _, [{Reserved, <<"settled">>}]} = gw_db:query(
+        "SELECT amount::text,state FROM gatewong.reservations WHERE request_id=$1", [Id]
+    ),
+    {200, _, [
+        #{
+            <<"status">> := <<"PRICED">>,
+            <<"amount">> := <<"0.00009000">>,
+            <<"usage">> := #{
+                <<"prompt_tokens">> := 3, <<"completion_tokens">> := 2, <<"total_tokens">> := 5
+            }
+        },
+        _
+    ]} =
+        costs(Headers, Auth, Config).
+
+chat(Config, Token, Text, Model, Options) ->
     [Root | _] = string:split(proplists:get_value(url, Config), "/api/admin/"),
     Headers = [{"authorization", "Bearer " ++ binary_to_list(Token)}],
     Payload = #{
         model => Model,
-        stream => not lists:member(Text, [<<"plain">>, <<"switch-plain">>, <<"pg-outage">>]),
+        stream =>
+            not lists:member(Text, [<<"missing">>, <<"plain">>, <<"switch-plain">>, <<"pg-outage">>]),
         messages => [#{role => <<"user">>, content => Text}]
     },
-    Request = {Root ++ "/v1/chat/completions", Headers, "application/json", json:encode(Payload)},
+    Request = {
+        Root ++ "/v1/chat/completions",
+        Headers,
+        "application/json",
+        json:encode(maps:merge(Payload, Options))
+    },
     {ok, {{_, Status, _}, ResponseHeaders, Body}} =
         httpc:request(post, Request, [{timeout, 6000}], [{body_format, binary}]),
     {Status, ResponseHeaders, Body}.
@@ -1658,10 +1791,14 @@ race_budget(Config, Auth, Path, Token) ->
         {200, _, [#{<<"reserved">> := <<"0.02100000">>}]} = call(
             get, Path ++ "/budgets", Auth, #{}, Config
         ),
-        Handler ! complete,
-        [{Winner, Ref}] = Refs -- [Loser],
-        {response, nofin, 200, ResponseHeaders} = gun:await(Winner, Ref),
-        {ok, _} = gun:await_body(Winner, Ref),
+        %% 已准入请求不应因新的在线请求抢光连接而无法结算。
+        ResponseHeaders = gw_pool_pressure:hold([gw_db_pool], fun() ->
+            Handler ! complete,
+            [{Winner, Ref}] = Refs -- [Loser],
+            {response, nofin, 200, Hdrs} = gun:await(Winner, Ref),
+            {ok, _} = gun:await_body(Winner, Ref),
+            Hdrs
+        end),
         Id = binary_to_integer(proplists:get_value(<<"x-request-id">>, ResponseHeaders)),
         ok = gw_ledger:settle(#{id => Id}, interrupted),
         {200, _, [#{<<"spent">> := <<"0.01940000">>, <<"reserved">> := <<"0.00000000">>}]} =
@@ -1855,7 +1992,7 @@ verify_recovery(Config, Auth, Alias, Channel) ->
     {201, _, #{<<"key">> := Token}} = call(post, "keys", Auth, Data, Config),
     Path = key_path(Token),
     budget(Config, Auth, Path, <<"CNY">>, <<"1">>),
-    verify_outage(Config, Token),
+    verify_outage(Config, Token, Auth),
     wait_catalog(fun(A) -> maps:is_key(<<"code-fast">>, A) end, 40),
     Id = binary_to_integer(crash_stream(Token)),
     with_database(fun(C) ->
@@ -1973,7 +2110,7 @@ drain_jobs(Tenant, N) ->
 %% @doc
 %% 模拟数据库不可用：吊销读账号并断开连接，验证请求仍能恢复。
 %% @end
-verify_outage(Config, Token) ->
+verify_outage(Config, Token, Auth) ->
     Parent = self(),
     spawn_link(fun() ->
         Parent ! {outage_reply, chat(Config, Token, <<"pg-outage">>, <<"code-fast">>)}
@@ -1993,7 +2130,13 @@ verify_outage(Config, Token) ->
                 "                WHERE datname=current_database() AND usename='gatewong_test_reader'"
             ),
             timer:sleep(80),
-            unavailable = gw_db:query("SELECT 1", []),
+            [
+                unavailable = gw_db:query(Role, "SELECT 1", [])
+             || Role <- [online, admin, jobs, settlement]
+            ],
+            gw_snapshot:wake(),
+            _ = sys:get_state(gw_snapshot),
+            unavailable = gw_snapshot:current(),
             Handler ! resume,
             timer:sleep(200)
         after
@@ -2001,7 +2144,18 @@ verify_outage(Config, Token) ->
         end
     end),
     receive
-        {outage_reply, Reply} -> {200, _, _} = Reply
+        {outage_reply, Reply} ->
+            {200, Headers, _} = Reply,
+            check_costs(Config, Auth, Headers, <<"0.01940000">>),
+            lists:foreach(
+                fun(Role) ->
+                    Expected = <<"gatewong_", (atom_to_binary(Role))/binary>>,
+                    {ok, _, [{Expected}]} = gw_db:query(
+                        Role, "SELECT current_setting('application_name')", []
+                    )
+                end,
+                [online, admin, jobs, settlement, snapshot]
+            )
     after 5000 -> ct:fail(outage_timeout)
     end.
 
@@ -2046,3 +2200,13 @@ crash_stream(Token) ->
     ),
     gun:close(Conn),
     proplists:get_value(<<"x-request-id">>, H).
+
+%% @doc 用单独的硬预算密钥跑混合压力，避免污染其它用例的预算断言。
+verify_pool_pressure(Config, Auth, Alias) ->
+    Data = #{project => <<"pool-stress">>, owner_id => <<"eu0000000001">>, alias_ids => [Alias]},
+    {201, _, #{<<"key">> := Token}} = call(post, "keys", Auth, Data, Config),
+    "keys/" ++ Id = Path = key_path(Token),
+    budget(Config, Auth, Path, <<"CNY">>, <<"1000">>),
+    Overview = fun() -> call(get, "overview", Auth, #{}, Config) end,
+    with_database(fun(C) -> gw_pool_pressure:run(Token, list_to_binary(Id), Overview, C) end),
+    {200, _, _} = Overview().

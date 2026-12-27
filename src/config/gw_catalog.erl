@@ -222,7 +222,7 @@ eligible(_) -> false.
 %% @end
 list(Sql, Params) ->
     Wrapped = ["SELECT row_to_json(item)::text FROM (", Sql, ") AS item"],
-    [json:decode(Json) || {Json} <- rows(gw_db:query(Wrapped, Params))].
+    [json:decode(Json) || {Json} <- rows(gw_db:query(admin, Wrapped, Params))].
 
 %% @doc
 %% 从结果里取唯一一行，结果为空时抛 not_found。
@@ -434,7 +434,7 @@ change(new_channel, _, Data, Actor) ->
         channel(Conn, Id)
     end);
 change(edit_channel, Id, Data, Actor) ->
-    Protocol = validate_protocol(Data),
+    Protocol = optional(<<"protocol">>, Data, fun(_) -> validate_protocol(Data) end),
     Name = optional(<<"name">>, Data, fun(V) -> text(V, 100) end),
     Url = optional(<<"base_url">>, Data, fun(V) -> unwrap(gw_upstream:base_url(V)) end),
     Billing = optional(<<"billing_mode">>, Data, fun billing/1),
@@ -455,7 +455,7 @@ change(edit_channel, Id, Data, Actor) ->
         command(
             Conn,
             "UPDATE gatewong.channels SET name = coalesce($2, name),\n"
-            "            protocol = $9, base_url = coalesce($3, base_url), billing_mode = coalesce($4, billing_mode),\n"
+            "            protocol = coalesce($9, protocol), base_url = coalesce($3, base_url), billing_mode = coalesce($4, billing_mode),\n"
             "            secret_ciphertext = coalesce($5, secret_ciphertext), secret_nonce = coalesce($6, secret_nonce),\n"
             "            secret_key_version = coalesce($7, secret_key_version),\n"
             "            config_version = config_version + CASE WHEN $8::boolean THEN 1 ELSE 0 END,\n"
@@ -710,7 +710,7 @@ audit_id(Id, _) -> Id.
 %% 执行事务并把失败原因转成统一的错误：目录错误原样抛出，其它回滚或不可用都转成 unavailable。
 %% @end
 transaction(Fun) ->
-    case gw_db:transaction(Fun) of
+    case gw_db:transaction(admin, Fun) of
         {rollback, {catalog, Reason}} -> fail(Reason);
         {rollback, _} -> fail(unavailable);
         unavailable -> fail(unavailable);

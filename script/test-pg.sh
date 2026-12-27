@@ -13,56 +13,24 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
+unset PGHOSTADDR PGSERVICE PGSERVICEFILE PGOPTIONS
 PGPORT=55439
 "$pg_bin/initdb" -D "$pg_data" -A trust -U gatewong_migration --no-locale >/dev/null
 "$pg_bin/pg_ctl" -D "$pg_data" -l "$pg_data/server.log" -w start \
     -o "-h '' -p $PGPORT -k '$pg_socket'"
 "$pg_bin/createdb" -h "$pg_socket" -p "$PGPORT" -U gatewong_migration gatewong_test
-"$pg_bin/psql" -X -v ON_ERROR_STOP=1 -h "$pg_socket" -p "$PGPORT" \
-    -U gatewong_migration -d gatewong_test -f priv/migrations/001_snapshot.sql \
-    -f priv/migrations/002_admin_sessions.sql \
-    -f priv/migrations/003_catalog.sql \
-    -f priv/migrations/004_api_keys.sql \
-    -f priv/migrations/005_calls.sql \
-    -f priv/migrations/006_pricing.sql \
-    -f priv/migrations/007_routing.sql \
-    -f priv/migrations/008_limits.sql \
-    -f priv/migrations/009_reconciliation.sql \
-    -f priv/migrations/010_operations.sql \
-    -f priv/migrations/011_jobs.sql \
-    -f priv/migrations/012_recovery.sql \
-    -f priv/migrations/013_protocols.sql
+export PGHOST="$pg_socket" PGPORT PGUSER=gatewong_migration PGDATABASE=gatewong_test PGSSLMODE=disable PG_BIN="$pg_bin"
+export PATH="$pg_bin:$PATH"
+rebar3 compile
+sh test/db-upgrade.sh text
+sh test/db-upgrade.sh cutover
+./script/db.sh up
+sh test/db-upgrade.sh upgrade
 "$pg_bin/psql" -X -v ON_ERROR_STOP=1 -h "$pg_socket" -p "$PGPORT" \
     -U gatewong_migration -d gatewong_test <<'SQL'
 CREATE ROLE gatewong_test_reader LOGIN;
-GRANT USAGE ON SCHEMA gatewong TO gatewong_test_reader;
-GRANT USAGE, SELECT ON SEQUENCE gatewong.pr, gatewong.ch, gatewong.cm, gatewong.al,
-    gatewong.ak, gatewong.pp, gatewong.pv TO gatewong_test_reader;
-GRANT SELECT, UPDATE ON gatewong.snapshot TO gatewong_test_reader;
-GRANT SELECT, INSERT ON gatewong.providers, gatewong.channel_models, gatewong.alias_revisions
-    TO gatewong_test_reader;
-GRANT SELECT, INSERT, UPDATE ON gatewong.aliases TO gatewong_test_reader;
-GRANT SELECT, INSERT, DELETE ON gatewong.routes TO gatewong_test_reader;
-GRANT SELECT, INSERT, UPDATE, DELETE ON gatewong.channels TO gatewong_test_reader;
-GRANT SELECT ON gatewong.channel_details, gatewong.draft_candidates, gatewong.live_candidates
-    TO gatewong_test_reader;
-GRANT SELECT, INSERT, UPDATE ON gatewong.api_keys TO gatewong_test_reader;
-GRANT SELECT, INSERT, DELETE ON gatewong.key_aliases TO gatewong_test_reader;
-GRANT SELECT ON gatewong.key_details TO gatewong_test_reader;
-GRANT SELECT, INSERT, UPDATE ON gatewong.requests, gatewong.attempts TO gatewong_test_reader;
-GRANT SELECT, INSERT ON gatewong.price_policies, gatewong.price_versions, gatewong.price_periods,
-    gatewong.cost_entries TO gatewong_test_reader;
-GRANT SELECT, INSERT ON gatewong.corrections TO gatewong_test_reader;
-GRANT SELECT, INSERT ON gatewong.statement_lines TO gatewong_test_reader;
-GRANT SELECT ON gatewong.repair_queue TO gatewong_test_reader;
-GRANT DELETE ON gatewong.jobs TO gatewong_test_reader;
-GRANT SELECT, INSERT, UPDATE ON gatewong.jobs, gatewong.daily_reports TO gatewong_test_reader;
-GRANT SELECT ON gatewong.operation_attempts, gatewong.reconciliation, gatewong.reviewed_costs, gatewong.cost_details TO gatewong_test_reader;
-GRANT UPDATE(price_policy_id, capabilities) ON gatewong.channel_models TO gatewong_test_reader;
-GRANT SELECT, INSERT, UPDATE ON gatewong.key_limits, gatewong.budget_rules,
-    gatewong.budget_buckets, gatewong.reservations TO gatewong_test_reader;
-GRANT SELECT ON gatewong.budget_status TO gatewong_test_reader;
-GRANT INSERT ON gatewong.admin_audit TO gatewong_test_reader;
+\set runtime gatewong_test_reader
+\i priv/db/grants.sql
 SQL
 
 "$pg_bin/psql" -X -v ON_ERROR_STOP=1 -h "$pg_socket" -p "$PGPORT" \
@@ -110,3 +78,5 @@ result=$("$pg_bin/psql" -XAt -v ON_ERROR_STOP=1 -c "
     WHERE j.tenant_id='et0000000099' AND j.state='done'")
 test "$result" = '1|1|1'
 echo 'Two independent BEAM instances: one claim, one daily report.'
+export PGUSER=gatewong_migration
+sh test/db-upgrade.sh restore

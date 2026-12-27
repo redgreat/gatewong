@@ -14,7 +14,7 @@
 %%%===================================================================
 %%% 导出
 %%%===================================================================
--export([observe/2, complete/1]).
+-export([observe/2, complete/1, native/3]).
 
 %%====================================================================
 %% API 函数
@@ -26,9 +26,23 @@
 %% 以及没有用量信息（原样返回 Previous）。
 %% @end
 observe(#{<<"usage">> := U}, Previous) when is_map(U), map_size(U) > 0 ->
-    normalize(U, Previous);
+    Fields = normalize(U),
+    Base =
+        case
+            maps:is_key(<<"prompt_tokens">>, Fields) orelse
+                maps:is_key(<<"completion_tokens">>, Fields)
+        of
+            true -> maps:remove(<<"total_tokens">>, Previous);
+            false -> Previous
+        end,
+    with_total(maps:merge(Base, Fields));
 observe(#{<<"usage_delta">> := Delta}, Previous) when is_map(Delta) ->
-    maps:merge_with(fun(_, A, B) -> A + B end, Previous, normalize(Delta, #{}));
+    Added = normalize(Delta),
+    Combined = maps:merge_with(fun(_, A, B) -> A + B end, Previous, Added),
+    case maps:is_key(<<"total_tokens">>, Added) of
+        true -> Combined;
+        false -> with_total(maps:remove(<<"total_tokens">>, Combined))
+    end;
 observe(_, Previous) ->
     Previous.
 
@@ -38,9 +52,9 @@ observe(_, Previous) ->
 
 %% @doc
 %% 把上游 usage 里各异的字段名（prompt/completion 与 input/output）归一化成内部口径，
-%% 与 Previous 合并；只保留非负整数，缺失或为 null 的字段直接丢弃。
+%% 只保留非负整数，缺失或为 null 的字段直接丢弃。
 %% @end
-normalize(U, Previous) ->
+normalize(U) ->
     Input = details(U, <<"prompt_tokens_details">>),
     Output = details(U, <<"completion_tokens_details">>),
     Values = [
@@ -56,7 +70,7 @@ normalize(U, Previous) ->
         {<<"reasoning_tokens">>,
             maps:get(<<"reasoning_tokens">>, Output, maps:get(<<"reasoning_tokens">>, U, null))}
     ],
-    maps:merge(Previous, maps:from_list([{K, V} || {K, V} <- Values, is_integer(V), V >= 0])).
+    maps:from_list([{K, V} || {K, V} <- Values, is_integer(V), V >= 0]).
 
 %% @doc
 %% 取出嵌套的令牌明细映射，字段缺失或不是映射时返回空映射。
@@ -82,3 +96,25 @@ complete(#{<<"prompt_tokens">> := I, <<"completion_tokens">> := O} = U) ->
         maps:get(<<"total_tokens">>, U, I + O) =:= I + O;
 complete(_) ->
     false.
+
+%% @doc 原生协议只传递实际出现的计数，不能把未知用量当成零。
+native(Input, Output, Total) ->
+    with_total(
+        maps:from_list([
+            {K, V}
+         || {K, V} <- [
+                {<<"prompt_tokens">>, Input},
+                {<<"completion_tokens">>, Output},
+                {<<"total_tokens">>, Total}
+            ],
+            is_integer(V),
+            V >= 0
+        ])
+    ).
+
+with_total(#{<<"prompt_tokens">> := I, <<"completion_tokens">> := O} = U) when
+    not is_map_key(<<"total_tokens">>, U)
+->
+    U#{<<"total_tokens">> => I + O};
+with_total(U) ->
+    U.

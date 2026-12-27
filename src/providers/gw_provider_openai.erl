@@ -22,7 +22,7 @@
 %%%===================================================================
 %%% 导出
 %%%===================================================================
--export([encode/3, decode/2, event/2, request_id_header/0, version/0, auth/1]).
+-export([unsupported/1, encode/3, decode/2, event/2, request_id_header/0, version/0, auth/1]).
 
 %%====================================================================
 %% API 函数
@@ -64,3 +64,6 @@ event(Event, _Model) ->
 %% @end
 request_id_header() ->
     <<"x-request-id">>.
+
+%% @doc Chat 参数由入口统一校验。
+unsupported(_) -> [].

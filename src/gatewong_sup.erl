@@ -36,17 +36,13 @@ start_link() ->
 %% 子进程按依赖顺序排列：数据库连接池与配置快照在前，HTTP 监听在最后。
 %% @end
 init([]) ->
-    Pool = poolboy:child_spec(gw_db_pool, [
-        {name, {local, gw_db_pool}},
-        {worker_module, gw_db},
-        {size, 4},
-        {max_overflow, 0}
-    ]),
+    Pools = gw_db:children(),
     Snapshot = #{id => gw_snapshot, start => {gw_snapshot, start_link, []}},
     Listener = #{id => gw_snapshot_listener, start => {gw_snapshot_listener, start_link, []}},
     Breaker = #{id => gw_breaker, start => {gw_breaker, start_link, []}},
     Jobs = #{id => gw_jobs, start => {gw_jobs, start_link, []}},
     {ok, {
         #{strategy => one_for_one},
-        [Pool, Snapshot, Listener] ++ gw_limiter:children() ++ [Breaker, Jobs, gw_http:child_spec()]
+        Pools ++ [Snapshot, Listener] ++ gw_limiter:children() ++
+            [Breaker, Jobs, gw_http:child_spec()]
     }}.
