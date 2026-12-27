@@ -3,6 +3,8 @@
 
 [自用 AI 网关架构设计](doc/architecture.md) · [开发规范](doc/开发规范.md) · [AGENTS.md](AGENTS.md)
 
+数据库表分业务表、流水表、关联表三类：业务表用 `char(12)` 序列主键（大写前缀）并带七个运维字段，流水表用 `bigint` 自增主键加 `inserttime`，关联表用复合自然键；约束与索引显式命名，每张表和每个列都有中文备注。完整规范见 [开发规范](doc/开发规范.md)。
+
 ## 可选的 PostgreSQL 结构检查工具
 
 本地 MCP 客户端选择 stdio，以仓库内的 `script/eadm_mcp.escript` 绝对路径作为启动命令。需要 OTP 27+、PATH 中的 psql。通过客户端环境设置 PGHOST、PGPORT、PGDATABASE、PGUSER、PGSSLMODE=verify-full、PGSSLROOTCERT 和 PGPASSFILE。口令文件置于仓库外，权限 0600，使用最小权限账号。

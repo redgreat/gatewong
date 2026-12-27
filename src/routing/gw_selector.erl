@@ -1,18 +1,57 @@
+%%%-------------------------------------------------------------------
+%%% @author wangcw
+%%% @copyright (C) 2024, REDGREAT
+%%% @doc
+%%%
+%%% 选路排序：按优先级分组，组内按权重做不放回加权随机，输出尝试顺序。
+%%%
+%%% @end
+%%% Created : 2026-12-27 15:28:21
+%%%-------------------------------------------------------------------
 -module(gw_selector).
+-author("wangcw").
+
+%%%===================================================================
+%%% 导出
+%%%===================================================================
 -export([order/1]).
 
+%%====================================================================
+%% API 函数
+%%====================================================================
+
+%% @doc
+%% 把候选渠道按 priority 分组，从小到大依次对每组做加权洗牌，返回扁平化的尝试顺序。
+%% 每个候选是含 <<"priority">> 与 <<"weight">> 的映射。
+%% @end
 order(Candidates) ->
-    Groups = lists:foldl(fun(#{<<"priority">> := P} = C, Acc) ->
-        Acc#{P => [C | maps:get(P, Acc, [])]}
-    end, #{}, Candidates),
+    Groups = lists:foldl(
+        fun(#{<<"priority">> := P} = C, Acc) ->
+            Acc#{P => [C | maps:get(P, Acc, [])]}
+        end,
+        #{},
+        Candidates
+    ),
     lists:append([weighted(maps:get(P, Groups)) || P <- lists:sort(maps:keys(Groups))]).
 
-weighted([]) -> [];
+%%====================================================================
+%% 内部函数
+%%====================================================================
+
+%% @doc
+%% 对同一优先级的候选做不放回加权随机，返回打乱后的列表。
+%% @end
+weighted([]) ->
+    [];
 weighted(Pool) ->
     Total = lists:sum([W || #{<<"weight">> := W} <- Pool]),
     Pick = choose(rand:uniform(Total), Pool),
     [Pick | weighted(lists:delete(Pick, Pool))].
 
+%% @doc
+%% 按权重累积区间从 Pool 中选出命中的候选。
+%% 参数 N 是 1..Total 之间的随机数，命中即返回该候选，否则扣减权重继续扫描。
+%% @end
 choose(N, [#{<<"weight">> := W} = C | Rest]) ->
     case N =< W of
         true -> C;

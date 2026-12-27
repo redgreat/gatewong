@@ -44,7 +44,7 @@
 
 调用方通过 GET /v1/models 仅看到获授权的已发布别名。POST /v1/chat/completions 传 model=code-fast、messages 和可选 stream。第一期支持兼容 Chat Completions 的云端和本地端点，后续单独增加 Responses、Anthropic Messages 和 Gemini 适配。未支持的工具、视觉、结构化输出明确拒绝，避免静默丢参数。
 
-1. 限制请求大小，校验 Key 和用户，生成 request_id。冻结请求开始时间、别名修订、价格版本及候选列表。按能力、上下文长度、停用、熔断和并发过滤。
+1. 限制请求大小，校验 Key 和用户。准入时插入请求行，由数据库生成自增 request_id 并回填 `x-request-id`。冻结请求开始时间、别名修订、价格版本及候选列表。按能力、上下文长度、停用、熔断和并发过滤。
 2. 优先级小的先选，同级按正整数权重无放回抽取。例如 A/B 同级 7/3，C 次级，正常首选约 70%/30%，C 只兜底。管理页提供模拟选路，显示排除原因且不发真实请求。
 3. 准入时扣一次请求配额。预算启用时，PG 原子条件更新 reserved，要求 spent + reserved + 本次预留不超过上限。按输入上界与输出限制估算，缺乏可靠上界时仅支持软预算。每次新增上游尝试单独预留，失败确认无成本才释放。数据库不可用时拒绝新增计费请求。
 4. 发出前创建 attempt，替换目标模型和鉴权头。默认最多两次尝试，共享总截止时间。连接未建立、明确拒绝的 429 可换线，尊重 Retry-After；参数错误不重试，凭据错误隔离并告警。已发出但结果未知默认不重放。熔断示例为 60 秒内至少 10 次且失败率达 50%，冷却 30 秒后单探针半开。
@@ -57,11 +57,13 @@
 | providers、channels、channel_models | 供应商下多渠道，渠道含协议、地址、凭据版本、billing_mode、探测版本和状态。渠道内 upstream_model 唯一，模型记录能力和采购价策略 |
 | aliases、routes、alias_revisions | 别名唯一，草稿线路唯一键为别名与渠道模型。发布时校验可用线路、记录 JSONB 快照并切换当前修订。回滚生成新修订，不能复活已禁用渠道 |
 | price_policies、price_versions、price_periods | 同策略版本唯一，已生效版本不可修改。按 effective_at 取请求开始时已生效的最新版本。价格、币种、时区随版本冻结 |
-| requests、attempts | 请求含 owner_id、key_id、alias_revision_id、状态。尝试唯一键 (request_id, seq)，含渠道模型、上游请求号、时延、原始 usage 白名单、来源及价格版本 |
+| requests、attempts | 请求含 owner_id、key_id、alias_revision_id、状态。主键 `bigint` 自增，带 `inserttime`。尝试唯一键 (request_id, seq)，含渠道模型、上游请求号、时延、原始 usage 白名单、来源及价格版本 |
 | cost_entries、budget_buckets、reservations | 按 attempt_id 和费用类型唯一入账，冲正另记关联记录。预算按主体、币种、账期唯一。预留按尝试唯一 |
 | admin_audit、jobs | 管理变更脱敏记录操作者、对象、前后差异。异步任务按业务去重键唯一 |
 
 按 key_id 和 started_at、channel_model_id 和 started_at 建查询索引，未结尝试单独建部分索引。时间存 timestamptz。报表按币种分组，不直接合计人民币和美元。
+
+表分三类：业务表（providers、channels、aliases、api_keys、价格策略）用 `char(12)` 序列主键，前缀大写，带 `created_at`/`updated_at`/`deleted_at`/`created_user`/`updated_user`/`deleted_user`/`deleted` 七个运维字段；流水表（requests、attempts、cost_entries、jobs、daily_reports）用 `bigint` 自增主键加 `inserttime`，只追加不软删；关联表用复合自然键。约束与索引一律显式命名（`pk_`/`uni_`/`fk_`/`non_`），每张表和每个列都有中文备注。
 
 **两种金额分开看。** 参考项目别名绑定策略，得到统一口径的参考费用，每个逻辑请求最多计一次。自用新增渠道模型采购价，所有实际产生费用的尝试分别记成本。看板默认展示采购成本，不叠加参考费用。渠道 billing_mode 用于识别采购合同，包月另列固定支出和等效单价，不重复算作按量支出。
 

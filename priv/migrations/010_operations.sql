@@ -1,5 +1,5 @@
 BEGIN;
-CREATE INDEX IF NOT EXISTS requests_time_id ON gatewong.requests(started_at,id);
+CREATE INDEX IF NOT EXISTS non_requests_time_id ON gatewong.requests (started_at, id);
 
 -- One row per upstream attempt. Reference pricing never enters procurement totals.
 CREATE OR REPLACE VIEW gatewong.operation_attempts AS
@@ -25,4 +25,6 @@ JOIN gatewong.channel_models m ON m.id=a.channel_model_id
 JOIN gatewong.channels h ON h.id=m.channel_id
 LEFT JOIN gatewong.cost_entries c ON c.request_id=a.request_id AND c.seq=a.seq AND c.kind='purchase'
 LEFT JOIN gatewong.reconciliation v ON v.request_id=a.request_id AND v.seq=a.seq;
+
+COMMENT ON VIEW gatewong.operation_attempts IS '运营_尝试明细视图';
 COMMIT;

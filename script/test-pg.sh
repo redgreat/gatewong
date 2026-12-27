@@ -36,6 +36,8 @@ PGPORT=55439
     -U gatewong_migration -d gatewong_test <<'SQL'
 CREATE ROLE gatewong_test_reader LOGIN;
 GRANT USAGE ON SCHEMA gatewong TO gatewong_test_reader;
+GRANT USAGE, SELECT ON SEQUENCE gatewong.pr, gatewong.ch, gatewong.cm, gatewong.al,
+    gatewong.ak, gatewong.pp, gatewong.pv TO gatewong_test_reader;
 GRANT SELECT, UPDATE ON gatewong.snapshot TO gatewong_test_reader;
 GRANT SELECT, INSERT ON gatewong.providers, gatewong.channel_models, gatewong.alias_revisions
     TO gatewong_test_reader;
