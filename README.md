@@ -1,7 +1,7 @@
 # gatewong
 网关王
 
-[自用 AI 网关架构设计](doc/architecture.md) · [开发规范](doc/开发规范.md) · [AGENTS.md](AGENTS.md)
+[自用 AI 网关架构设计](doc/architecture.md) · [开发规范](doc/开发规范.md) · [部署](doc/部署.md) · [AGENTS.md](AGENTS.md)
 
 数据库表分业务表、流水表、关联表三类：业务表用 `char(12)` 序列主键（大写前缀）并带七个运维字段，流水表用 `bigint` 自增主键加 `inserttime`，关联表用复合自然键；约束与索引显式命名，每张表和每个列都有中文备注。完整规范见 [开发规范](doc/开发规范.md)。
 

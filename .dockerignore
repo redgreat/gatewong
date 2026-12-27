@@ -4,3 +4,5 @@ _build
 web/node_modules
 web/dist
 priv/static
+._*
+__MACOSX
