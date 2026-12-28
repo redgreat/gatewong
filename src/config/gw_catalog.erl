@@ -467,7 +467,18 @@ change(edit_channel, Id, Data, Actor) ->
             "            WHERE id = $1",
             [Id, Name, Url, Billing, Cipher, Nonce, Version, Changed, Protocol]
         ),
-        (channel(Conn, Id))#{<<"previous">> => Old}
+        Result = (channel(Conn, Id))#{<<"previous">> => Old},
+        %% Bind a rotation to its ciphertext in the audit only. Never return it to the client.
+        Seal =
+            case Cipher of
+                null ->
+                    null;
+                _ ->
+                    binary:encode_hex(
+                        crypto:hash(sha256, [Cipher, Nonce, <<Version:32>>]), lowercase
+                    )
+            end,
+        {audited, Result, Result#{<<"rotation_digest">> => Seal}}
     end);
 change(activate_channel, Id, _, Actor) ->
     mutation(activate_channel, Id, Actor, true, fun(Conn) ->
@@ -686,12 +697,16 @@ mutation(Action, Id, Actor, Refresh, Fun) ->
                 Conn, "SELECT version FROM gatewong.snapshot WHERE singleton FOR UPDATE", []
             )
         ),
-        Result = Fun(Conn),
+        {Result, Details} =
+            case Fun(Conn) of
+                {audited, Public, Audit} -> {Public, Audit};
+                Value -> {Value, Value}
+            end,
         command(
             Conn,
             "INSERT INTO gatewong.admin_audit (actor_id,action,object_id,details)\n"
             "            VALUES ($1,$2,$3,$4::text::jsonb)",
-            [Actor, atom_to_binary(Action), audit_id(Id, Result), json:encode(Result)]
+            [Actor, atom_to_binary(Action), audit_id(Id, Result), json:encode(Details)]
         ),
         case Refresh of
             true -> rows(epgsql:equery(Conn, "SELECT gatewong.refresh_catalog()", []));

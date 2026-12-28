@@ -8,3 +8,7 @@ priv/static
 __MACOSX
 
 *.dump
+
+config/*.env
+.env
+log/

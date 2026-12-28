@@ -20,14 +20,27 @@ mode=$action
 runtime=
 call=
 model=
+delta=false
+channel=
+fingerprint=
+ticket=
+evidence=
+writing=false
 preflight=false
 legacy=false
 resume=false
 finish=COMMIT
 case "$mode:$#" in
     backup:2)
+        [ ! -e "$arg" ] || fail "backup already exists"
+        # A schema-only dump cannot restore a guard that lives in gw_cutover.
+        pg_dump -Fc -n gatewong -f "$work/archive"
+        pg_restore -l "$work/archive" > "$work/toc"
+        if grep -Eq ' TRIGGER gatewong [a-z_]+ gw_cutover_stop ' "$work/toc"; then
+            fail 'writes frozen: keep the pre-cutover backup; resume or roll back first'
+        fi
         mkdir -- "$arg"
-        pg_dump -Fc -n gatewong -f "$arg/gatewong.dump"
+        mv "$work/archive" "$arg/gatewong.dump"
         digest "$arg/gatewong.dump" > "$arg/SHA256SUMS"
         exit ;;
     up:1|up:2|baseline:2|verify:1|status:1) ;;
@@ -45,6 +58,25 @@ case "$mode:$#" in
         cmp "$arg/SHA256SUMS" "$work/digest" || fail 'archive checksum mismatch'
         pg_restore --no-owner --exit-on-error -f "$work/archive.sql" "$work/archive"
         if [ "$action" = restore_baseline ]; then arg=$3; fi ;;
+    check-delta:1|check-delta:2|review-delta:2|evidence-delta:6|confirm-delta:5|recover-delta:2|rollback-released:2)
+        delta=true
+        legacy=true
+        if [ "$mode" = check-delta ] || [ "$mode" = review-delta ]; then
+            if [ "$#" = 2 ] && [ -e "$arg" ]; then fail 'report already exists'; fi
+        else
+            writing=true
+            if [ "$mode" = confirm-delta ] || [ "$mode" = evidence-delta ]; then
+                channel=$3
+                fingerprint=$4
+                ticket=$5
+                if [ "$mode" = evidence-delta ]; then
+                    [ -f "$6" ] && [ -s "$6" ] || fail 'nonempty evidence file required'
+                    evidence=$(digest "$6")
+                    evidence=${evidence%% *}
+                fi
+            fi
+            cp "$arg" "$work/expected"
+        fi ;;
     cutover-text:3)
         legacy=true
         runtime=$2
@@ -86,7 +118,7 @@ case "$mode:$#" in
     check-text:1|check-text:2)
         legacy=true
         finish=ROLLBACK ;;
-    *) fail 'usage: db.sh status | verify | baseline N | up [N] | backup DIR | restore DIR [baseline_N] | migrate-text RUNTIME [BACKUP_DIR] | preflight-text [REPORT] | rehearse-text RUNTIME SCRATCH_DB | check-text [REPORT] | cutover-text RUNTIME REPORT | cutover-status | accept-text SCRATCH_DB ALIAS | release-text | rollback-text | verify-call REQUEST_ID ALIAS' ;;
+    *) fail 'usage: db.sh status | verify | baseline N | up [N] | backup DIR | restore DIR [baseline_N] | migrate-text RUNTIME [BACKUP_DIR] | preflight-text [REPORT] | rehearse-text RUNTIME SCRATCH_DB | check-text [REPORT] | cutover-text RUNTIME REPORT | cutover-status | accept-text SCRATCH_DB ALIAS | release-text | rollback-text | verify-call REQUEST_ID ALIAS | check-delta [REPORT] | review-delta REPORT | evidence-delta REPORT CHANNEL FINGERPRINT REFERENCE FILE | confirm-delta REPORT CHANNEL FINGERPRINT TICKET | recover-delta REPORT | rollback-released REPORT' ;;
 esac
 if [ "$legacy" = true ]; then
     export ERL_CRASH_DUMP=/dev/null
@@ -132,11 +164,61 @@ compare_schema() {
     cat "$sql/compare.sql"
 }
 
+expected_text_schema() {
+    sed 's/gatewong\./gw_expected./g;s/gatewong;/gw_expected;/g' "$sql/legacy/schema.sql"
+    printf '%s\n' '\if :protocols'
+    sed 's/gatewong\./gw_expected./g' "$sql/legacy/protocols.sql"
+    printf '%s\n' '\endif'
+}
+
+# The same normalized business report is used before and after replay.
+generate_delta() {
+    cat "$sql/delta/start.sql" "$sql/validate.sql"
+    if [ "$writing" = true ]; then
+        cat "$sql/cutover/offline.sql" "$sql/cutover/quiescent.sql"
+    fi
+    compare_schema
+    echo "SELECT EXISTS (SELECT FROM pg_attribute WHERE attrelid='gw_old.attempts'::regclass AND attname='upstream_request_id' AND NOT attisdropped) AS protocols \gset"
+    echo 'SAVEPOINT expected_schema; CREATE SCHEMA gw_expected;'
+    expected_text_schema
+    sed "s/gw_objects('gatewong')/gw_objects('gw_old')/" "$sql/compare.sql"
+    cat "$sql/legacy/audit.sql"
+    printf '%s\n' '\set converted true'
+    sed 's/gatewong\.legacy_ids/pg_temp.delta_ids/g' "$sql/legacy/integrity.sql" "$sql/legacy/report.sql"
+    cat "$sql/delta/inspect.sql" "$sql/delta/config.sql" "$sql/delta/edits.sql" "$sql/delta/keys.sql" "$sql/delta/review.sql"
+    if [ "$mode" != review-delta ] && [ "$mode" != confirm-delta ] && [ "$mode" != evidence-delta ]; then
+        cat "$sql/delta/require-review.sql"
+    fi
+    if [ "$mode" = check-delta ] || [ "$mode" = review-delta ]; then
+        printf '%s\n' "\copy (SELECT * FROM delta_report ORDER BY tbl COLLATE \"C\") TO 'report.tsv'" 'ROLLBACK;'
+        return
+    fi
+    cat "$sql/delta/authorize.sql"
+    if [ "$mode" = evidence-delta ]; then
+        cat "$sql/delta/evidence.sql"
+    elif [ "$mode" = confirm-delta ]; then
+        cat "$sql/delta/confirm.sql"
+    elif [ "$mode" = recover-delta ]; then
+        printf '%s\n' '\if :pending'
+        # 012 has no vendor request number. Upgrade only when data needs this field.
+        printf '%s\n' "SELECT NOT :'protocols'::boolean AND (EXISTS (SELECT FROM gatewong.attempts WHERE upstream_request_id IS NOT NULL) OR EXISTS (SELECT FROM gatewong.channels WHERE protocol<>'openai_compatible')) AS upgrade_protocols \gset" '\if :upgrade_protocols'
+        sed 's/gatewong\./gw_old./g' "$sql/legacy/protocols.sql"
+        printf '%s\n' '\endif'
+        cat "$sql/delta/replay.sql"
+        printf '%s\n' '\endif'
+        cat "$sql/delta/checkpoint.sql" "$sql/delta/mappings.sql" "$sql/delta/seals.sql" "$sql/delta/consume.sql"
+    else
+        cat "$sql/delta/return.sql" "$sql/delta/mappings.sql" "$sql/cutover/rollback.sql"
+        echo 'SELECT gatewong.refresh_catalog();'
+    fi
+    echo 'COMMIT;'
+}
+
 # DDL and history share one transaction and a single migration lock.
 generate() {
     if [ "$legacy" = true ]; then printf '%s\n' '\set VERBOSITY terse'; fi
     case "$mode" in
-        preflight-text|check-text|verify-call) echo 'BEGIN ISOLATION LEVEL REPEATABLE READ;' ;;
+        preflight-text|check-text|verify-call|check-delta|review-delta) echo 'BEGIN ISOLATION LEVEL REPEATABLE READ;' ;;
         *) echo 'BEGIN;' ;;
     esac
     cat <<'SQL'
@@ -157,6 +239,10 @@ SQL
             cat "$work/archive.sql"
             echo 'SET LOCAL search_path=pg_catalog,pg_temp;' ;;
     esac
+    if [ "$delta" = true ]; then
+        generate_delta
+        return
+    fi
     if [ "$resume" = true ]; then
         cat "$sql/cutover/resume.sql" "$sql/cutover/offline.sql"
         if [ "$mode" = rollback-text ]; then
@@ -173,10 +259,7 @@ SQL
         printf '%s\n' "SELECT to_regclass('gatewong.schema_migrations') IS NULL AS convert \gset" '\if :convert'
         cat "$sql/legacy/prepare.sql"
         echo "SELECT CASE WHEN :'protocols'::boolean THEN '013' ELSE '012' END AS text_schema;"
-        sed 's/gatewong\./gw_expected./g;s/gatewong;/gw_expected;/g' "$sql/legacy/schema.sql"
-        printf '%s\n' '\if :protocols'
-        sed 's/gatewong\./gw_expected./g' "$sql/legacy/protocols.sql"
-        printf '%s\n' '\endif'
+        expected_text_schema
         cat "$sql/compare.sql"
         printf '%s\n' '\set converted false'
         cat "$sql/legacy/integrity.sql" "$sql/legacy/report.sql"
@@ -186,7 +269,7 @@ SQL
             return
         fi
         if [ "$mode" = cutover-text ]; then
-            cat "$sql/cutover/drain.sql" "$sql/cutover/offline.sql"
+            cat "$sql/cutover/quiescent.sql" "$sql/cutover/drain.sql" "$sql/cutover/offline.sql"
         fi
         echo 'ALTER TABLE report RENAME TO source_report;'
         echo 'ALTER SCHEMA gatewong RENAME TO gw_old;'
@@ -251,7 +334,7 @@ SQL
         echo 'SELECT * FROM verified; ROLLBACK;'
         return
     fi
-    if [ "$mode" = cutover-text ]; then cat "$sql/cutover/freeze.sql"; fi
+    if [ "$mode" = cutover-text ]; then cat "$sql/cutover/freeze.sql" "$sql/delta/seals.sql"; fi
     if [ "$resume" = true ]; then
         printf '%s\n' '\set converted true'
         cat "$sql/legacy/integrity.sql" "$sql/legacy/report.sql" "$sql/cutover/check.sql" "$sql/legacy/check-keys.sql"
@@ -286,13 +369,23 @@ SQL
 generate > "$work/run.sql"
 (
     if [ "$legacy" = true ]; then cd "$work"; fi
-    psql -Xq -v ON_ERROR_STOP=1 -v preflight="$preflight" -v runtime="$runtime" -v call="$call" -v model="$model" -f "$work/run.sql"
+    psql -Xq -v ON_ERROR_STOP=1 -v channel="$channel" -v fingerprint="$fingerprint" -v ticket="$ticket" -v evidence="$evidence" -v writing="$writing" -v preflight="$preflight" -v runtime="$runtime" -v call="$call" -v model="$model" -f "$work/run.sql"
 )
 case "$mode" in
+    review-delta)
+        (set -C; cat "$work/report.tsv" > "$arg")
+        echo 'Review snapshot exported. No decisions recorded.' ;;
+    evidence-delta) echo 'Evidence registered. Review the new fingerprint before confirmation.' ;;
+    confirm-delta) echo 'Channel confirmed. No business data changed.' ;;
+    check-delta)
+        if [ "$#" = 2 ]; then (set -C; cat "$work/report.tsv" > "$arg"); fi
+        echo 'Delta checked. Live data unchanged.' ;;
+    recover-delta) echo 'Delta recovered and verified. Live schema unchanged.' ;;
+    rollback-released) echo 'Text schema restored with recovered calls. Current layout quarantined.' ;;
     cutover-text) echo 'Cutover committed. Both schemas are write-protected.' ;;
     accept-text) echo 'Business acceptance passed. Writes remain frozen.' ;;
     rollback-text) echo 'Legacy schema restored. Rejected schema remains quarantined.' ;;
-    release-text) echo 'Writes released. Schema rollback is now disabled.' ;;
+    release-text) echo 'Writes released. Direct rollback is disabled. Check and recover deltas before returning.' ;;
     preflight-text)
         if [ "$#" = 2 ]; then (set -C; cat "$work/report.tsv" > "$arg"); fi
         echo 'Legacy preflight passed.' ;;

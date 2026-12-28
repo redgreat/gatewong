@@ -12,6 +12,7 @@ COPY config/ config/
 COPY src/ src/
 COPY apps/ apps/
 COPY priv/migrations/ priv/migrations/
+COPY priv/db/ priv/db/
 COPY --from=web /build/web/dist/ priv/static/
 # Listen on the container interface. The host controls port publication.
 RUN sed -i 's/{127, 0, 0, 1}/{0, 0, 0, 0}/' config/sys.config \

@@ -71,19 +71,24 @@ BEGIN
     RETURN obj;
 END $$;
 
-CREATE TEMP TABLE report(tbl text PRIMARY KEY, rows bigint, digest text) ON COMMIT DROP;
+CREATE OR REPLACE FUNCTION pg_temp.table_report(ns text, converted boolean)
+RETURNS TABLE(tbl text, rows bigint, digest text) LANGUAGE plpgsql AS $$
+DECLARE t text;
+BEGIN
+    FOR t IN SELECT tablename FROM pg_tables WHERE schemaname=ns
+        AND tablename NOT IN ('schema_migrations','legacy_ids') ORDER BY tablename LOOP
 -- Bound intermediate aggregates even for a large ledger. Duplicates participate in the digest.
-SELECT format($query$
-    INSERT INTO report
+        RETURN QUERY EXECUTE format($query$
     WITH leaves AS (
-        SELECT sha256(convert_to(pg_temp.normalize(%L,to_jsonb(t),%L)::text,'UTF8')) h FROM gatewong.%I t
+        SELECT sha256(convert_to(pg_temp.normalize(%L,to_jsonb(t),%L)::text,'UTF8')) h FROM %I.%I t
     ), numbered AS (
         SELECT h,(row_number() OVER (ORDER BY h)-1)/4096 AS chunk FROM leaves
     ), batches AS (
         SELECT chunk,count(*) n,sha256(string_agg(h,''::bytea ORDER BY h)) h FROM numbered GROUP BY chunk
     )
-    SELECT %L,coalesce(sum(n),0),encode(sha256(coalesce(string_agg(h,''::bytea ORDER BY chunk),''::bytea)),'hex')
+    SELECT %L::text,coalesce(sum(n),0)::bigint,encode(sha256(coalesce(string_agg(h,''::bytea ORDER BY chunk),''::bytea)),'hex')
     FROM batches
-$query$,tablename,:'converted',tablename,tablename)
-FROM pg_tables WHERE schemaname='gatewong' AND tablename NOT IN ('schema_migrations','legacy_ids')
-ORDER BY tablename \gexec
+        $query$,t,converted,ns,t,t);
+    END LOOP;
+END $$;
+CREATE TEMP TABLE report ON COMMIT DROP AS SELECT * FROM pg_temp.table_report('gatewong',:'converted');
