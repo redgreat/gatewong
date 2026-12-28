@@ -3,10 +3,11 @@
   import { Download } from '@lucide/svelte';
   import { get } from '../api.js';
   import { money, tokens, dateTime } from '../api.js';
-  import PageCard from '../components/PageCard.svelte';
+  import PageToolbar from '../components/PageToolbar.svelte';
+  import QueryBar from '../components/QueryBar.svelte';
   import Pager from '../components/Pager.svelte';
   import EmptyState from '../components/EmptyState.svelte';
-  import Modal from '../components/Modal.svelte';
+  import Drawer from '../components/Drawer.svelte';
 
   // 调用日志：按请求分页查看，可展开每次尝试的线路、用量与费用明细；
   // 费用统计按渠道、用户、密钥、别名或日期分组，并支持脱敏导出。
@@ -107,29 +108,30 @@
   onMount(() => { void load(1); });
 </script>
 
-<div class="page-body">
-  <PageCard eyebrow="Calls" title="调用日志与费用统计" description="按请求查看尝试明细，按维度汇总采购成本。">
-    <div class="toolbar">
-      <label>起始日<input type="date" bind:value={date} required /></label>
-      <label>结束日<input type="date" min={date} bind:value={to} /></label>
-      <label>模型别名
-        <select bind:value={alias}>
-          <option value="">全部</option>
-          {#each aliases as a}<option value={a.id}>{a.name}</option>{/each}
-        </select>
-      </label>
-      <label>请求状态
-        <select bind:value={status}>
-          <option value="">全部</option>
-          {#each Object.entries(states) as [value, name]}<option {value}>{name}</option>{/each}
-        </select>
-      </label>
-      <label>请求 ID<input bind:value={id} placeholder="精确查询" /></label>
-      <div class="toolbar-right">
-        <button onclick={() => load(1)} disabled={busy}>{busy ? '查询中…' : '查询'}</button>
-      </div>
-    </div>
+<div class="page-fill">
+  <PageToolbar title="调用日志" subtitle="按请求查看尝试明细，按维度汇总采购成本。">
+    {#snippet filters()}
+      <QueryBar loading={busy} onSearch={() => load(1)} onReset={() => { date = today; to = ''; alias = ''; status = ''; id = ''; void load(1); }}>
+        <label>起始日<input type="date" bind:value={date} /></label>
+        <label>结束日<input type="date" min={date} bind:value={to} /></label>
+        <label>模型别名
+          <select bind:value={alias}>
+            <option value="">全部</option>
+            {#each aliases as a}<option value={a.id}>{a.name}</option>{/each}
+          </select>
+        </label>
+        <label>请求状态
+          <select bind:value={status}>
+            <option value="">全部</option>
+            {#each Object.entries(states) as [value, name]}<option {value}>{name}</option>{/each}
+          </select>
+        </label>
+        <label>请求 ID<input bind:value={id} placeholder="精确查询" /></label>
+      </QueryBar>
+    {/snippet}
+  </PageToolbar>
 
+  <div class="panel">
     <div class="tabs">
       <button class:active={tab === 'costs'} onclick={() => load(1, 'costs')}>费用统计</button>
       <button class:active={tab === 'requests'} onclick={() => load(1, 'requests')}>调用日志</button>
@@ -144,7 +146,7 @@
     {#if error}
       <div class="page-pad"><EmptyState kind="error" text={error} /></div>
     {:else if rows && rows.items?.length}
-      <div class="table-scroll">
+      <div class="table-scroll" class:table-busy={busy}>
         {#if tab === 'costs'}
           <table class="data-table">
             <thead>
@@ -195,10 +197,10 @@
     {:else if !busy}
       <div class="page-pad"><EmptyState text="没有符合条件的记录" /></div>
     {/if}
-  </PageCard>
+  </div>
 </div>
 
-<Modal open={detailOpen} title="请求详情" wide onClose={() => (detailOpen = false)}>
+<Drawer open={detailOpen} title="请求详情" onClose={() => (detailOpen = false)}>
   {#if detail}
     <div class="detail-body">
       <p class="record-count">{detail.request_id} · {detail.project} · {detail.owner_id}</p>
@@ -219,7 +221,7 @@
       {/each}
     </div>
   {/if}
-</Modal>
+</Drawer>
 
 <style>
   .tabs { display: flex; align-items: center; gap: 10px; padding: 14px 24px; border-bottom: 1px solid var(--border-soft); }

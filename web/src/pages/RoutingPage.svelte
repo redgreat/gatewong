@@ -3,7 +3,8 @@
   import { Plus, Trash2, Rocket, RotateCcw, Power } from '@lucide/svelte';
   import { get, post, put } from '../api.js';
   import { dateTime } from '../api.js';
-  import PageCard from '../components/PageCard.svelte';
+  import PageToolbar from '../components/PageToolbar.svelte';
+  import QueryBar from '../components/QueryBar.svelte';
   import EmptyState from '../components/EmptyState.svelte';
   import Modal from '../components/Modal.svelte';
 
@@ -22,6 +23,11 @@
   let creating = $state(false);
   let aliasName = $state('');
   let picker = $state('');
+  let keyword = $state('');
+
+  let filtered = $derived(
+    keyword ? aliases.filter((item) => item.name.toLowerCase().includes(keyword.toLowerCase())) : aliases
+  );
 
   async function run(task) {
     if (busy) return;
@@ -118,22 +124,29 @@
   onMount(() => { void run(refresh); });
 </script>
 
-<div class="page-body">
-  <PageCard eyebrow="Routing" title="模型与路由" description="优先级从小到大依次尝试，同级按权重无放回抽取。">
-    {#snippet actions()}
+<div class="page-fill">
+  <PageToolbar title="模型与路由" subtitle="优先级从小到大依次尝试，同级按权重无放回抽取。">
+    {#snippet right()}
       {#if canWrite}
         <button onclick={() => { creating = true; error = ''; }}><Plus size={15} /> 新增别名</button>
       {/if}
     {/snippet}
+    {#snippet filters()}
+      <QueryBar loading={busy} onSearch={() => {}} onReset={() => (keyword = '')}>
+        <label>别名<input bind:value={keyword} placeholder="按名称筛选" /></label>
+      </QueryBar>
+    {/snippet}
+  </PageToolbar>
 
-    {#if error}<div class="page-pad"><EmptyState kind="error" text={error} /></div>{/if}
-    {#if feedback}<div class="page-pad"><p class="status-link success">{feedback}</p></div>{/if}
+  {#if error}<div class="panel"><div class="page-pad"><EmptyState kind="error" text={error} /></div></div>{/if}
+  {#if feedback}<div class="panel"><div class="page-pad"><p class="status-link success">{feedback}</p></div></div>{/if}
 
-    <div class="table-scroll">
+  <div class="panel">
+    <div class="table-scroll" class:table-busy={busy}>
       <table class="data-table">
         <thead><tr><th>别名</th><th>状态</th><th>当前修订</th></tr></thead>
         <tbody>
-          {#each aliases as item (item.id)}
+          {#each filtered as item (item.id)}
             <tr class="clickable" class:selected={alias?.id === item.id} onclick={() => open(item)}>
               <td class="strong-cell">{item.name}</td>
               <td><span class="status-link" class:success={item.published} class:danger={!item.published}>{item.published ? '已发布' : '未发布'}</span></td>
@@ -145,12 +158,13 @@
         </tbody>
       </table>
     </div>
-  </PageCard>
+  </div>
 </div>
 
 {#if alias}
-  <div class="page-body">
-    <PageCard eyebrow="Draft" title={alias.name + ' 的草稿线路'} description="可用状态来自一次模拟选路，不会发出真实请求。">
+  <div class="page-fill">
+    <PageToolbar title={alias.name + ' 的草稿线路'} subtitle="可用状态来自一次模拟选路，不会发出真实请求。" />
+    <div class="panel">
       <div class="page-pad">
         <div class="table-scroll">
           <table class="data-table">
@@ -198,12 +212,13 @@
           </div>
         {/if}
       </div>
-    </PageCard>
+    </div>
   </div>
 
   {#if revisions.length}
-    <div class="page-body">
-      <PageCard eyebrow="History" title="发布修订" description="回滚会用历史线路生成新修订，草稿保持不变。">
+    <div class="page-fill">
+      <PageToolbar title="发布修订" subtitle="回滚会用历史线路生成新修订，草稿保持不变。" />
+      <div class="panel">
         <div class="table-scroll">
           <table class="data-table">
             <thead><tr><th>修订</th><th>线路</th><th>发布时间</th><th></th></tr></thead>
@@ -236,7 +251,7 @@
             </tbody>
           </table>
         </div>
-      </PageCard>
+      </div>
     </div>
   {/if}
 {/if}

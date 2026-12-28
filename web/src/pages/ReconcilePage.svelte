@@ -3,7 +3,8 @@
   import { CheckCircle2, RefreshCw } from '@lucide/svelte';
   import { get, post } from '../api.js';
   import { money, tokens, dateTime } from '../api.js';
-  import PageCard from '../components/PageCard.svelte';
+  import PageToolbar from '../components/PageToolbar.svelte';
+  import QueryBar from '../components/QueryBar.svelte';
   import EmptyState from '../components/EmptyState.svelte';
 
   // 账单对账：按上游账单确认采购金额，系统据此释放或调整预算预留。
@@ -15,6 +16,11 @@
   let error = $state('');
   let feedback = $state('');
   let forms = $state({});
+  let keyword = $state('');
+
+  let filtered = $derived(
+    keyword ? reviews.filter((item) => item.request_id === keyword.trim()) : reviews
+  );
 
   async function run(task) {
     if (busy) return;
@@ -66,20 +72,27 @@
   onMount(() => { void load(); });
 </script>
 
-<div class="page-body">
-  <PageCard eyebrow="Reconciliation" title="采购账单核对" description="断流或费用未知的尝试在此按上游账单确认，系统不会重发请求。">
-    {#snippet actions()}
+<div class="page-fill">
+  <PageToolbar title="采购账单核对" subtitle="断流或费用未知的尝试在此按上游账单确认，系统不会重发请求。">
+    {#snippet right()}
       <button class="ghost" onclick={load} disabled={busy}><RefreshCw size={15} /> 刷新</button>
     {/snippet}
+    {#snippet filters()}
+      <QueryBar loading={busy} onSearch={load} onReset={() => { keyword = ''; void load(); }}>
+        <label>请求 ID<input bind:value={keyword} placeholder="精确筛选" /></label>
+      </QueryBar>
+    {/snippet}
+  </PageToolbar>
 
-    {#if error}<div class="page-pad"><EmptyState kind="error" text={error} /></div>{/if}
-    {#if feedback}<div class="page-pad"><p class="status-link success">{feedback}</p></div>{/if}
+  {#if error}<div class="panel"><div class="page-pad"><EmptyState kind="error" text={error} /></div></div>{/if}
+  {#if feedback}<div class="panel"><div class="page-pad"><p class="status-link success">{feedback}</p></div></div>{/if}
 
-    <div class="table-scroll">
+  <div class="panel">
+    <div class="table-scroll" class:table-busy={busy}>
       <table class="data-table">
         <thead><tr><th>请求</th><th>尝试</th><th>渠道模型</th><th>状态</th><th>原金额</th><th>确认金额</th><th>凭据</th></tr></thead>
         <tbody>
-          {#each reviews as item (item.request_id + '/' + item.seq)}
+          {#each filtered as item (item.request_id + '/' + item.seq)}
             <tr>
               <td><button class="link-button" onclick={() => (forms = { ...forms, open: item.request_id })}>{item.request_id}</button></td>
               <td>{item.seq}</td>
@@ -114,15 +127,12 @@
         </tbody>
       </table>
     </div>
-  </PageCard>
+  </div>
 </div>
 
-<div class="page-body">
-  <PageCard eyebrow="Costs" title="最近费用明细" description="采购与参考费用分列，各币种独立统计。">
-    {#snippet actions()}
-      <button class="ghost" onclick={load} disabled={busy}><RefreshCw size={15} /> 刷新明细</button>
-    {/snippet}
-
+<div class="page-fill">
+  <PageToolbar title="最近费用明细" subtitle="采购与参考费用分列，各币种独立统计。" />
+  <div class="panel">
     <div class="table-scroll">
       <table class="data-table">
         <thead><tr><th>请求</th><th>尝试</th><th>类型</th><th>金额</th><th>状态</th><th>Token</th><th>开始时间</th></tr></thead>
@@ -143,7 +153,7 @@
         </tbody>
       </table>
     </div>
-  </PageCard>
+  </div>
 </div>
 
 <style>

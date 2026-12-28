@@ -3,7 +3,8 @@
   import { Plus, Pencil, RotateCw, Ban, X } from '@lucide/svelte';
   import { get, post, put } from '../api.js';
   import { dateTime } from '../api.js';
-  import PageCard from '../components/PageCard.svelte';
+  import PageToolbar from '../components/PageToolbar.svelte';
+  import QueryBar from '../components/QueryBar.svelte';
   import EmptyState from '../components/EmptyState.svelte';
   import Modal from '../components/Modal.svelte';
   import KeyLimits from '../components/KeyLimits.svelte';
@@ -23,6 +24,17 @@
   let form = $state({ owner: '', project: '', expiry: '' });
 
   let published = $derived(aliases.filter((item) => item.published));
+  let keyword = $state('');
+  let statusFilter = $state('');
+
+  let filtered = $derived(
+    keys.filter((item) => {
+      if (statusFilter === 'active' && !item.active) return false;
+      if (statusFilter === 'revoked' && !item.revoked_at) return false;
+      if (keyword && !item.project.toLowerCase().includes(keyword.toLowerCase())) return false;
+      return true;
+    })
+  );
 
   async function run(task) {
     if (busy) return;
@@ -104,31 +116,37 @@
   onMount(() => { void run(refresh); });
 </script>
 
-<div class="page-body">
-  <PageCard
-    eyebrow="Access"
-    title="访问密钥"
-    description="密钥只在创建和轮换时显示一次，请立即保存。"
-  >
-    {#snippet actions()}
+<div class="page-fill">
+  <PageToolbar title="访问密钥" subtitle="密钥只在创建和轮换时显示一次，请立即保存。">
+    {#snippet right()}
       {#if canWrite}
-        <button onclick={() => { creating = true; error = ''; }}>
-          <Plus size={15} /> 新建密钥
-        </button>
+        <button onclick={() => { creating = true; error = ''; }}><Plus size={15} /> 新建密钥</button>
       {/if}
     {/snippet}
+    {#snippet filters()}
+      <QueryBar loading={busy} onSearch={() => {}} onReset={() => { keyword = ''; statusFilter = ''; }}>
+        <label>项目<input bind:value={keyword} placeholder="按项目筛选" /></label>
+        <label>状态
+          <select bind:value={statusFilter}>
+            <option value="">全部</option>
+            <option value="active">有效</option>
+            <option value="revoked">已撤销</option>
+          </select>
+        </label>
+      </QueryBar>
+    {/snippet}
+  </PageToolbar>
 
-    {#if error}
-      <div class="page-pad"><EmptyState kind="error" text={error} /></div>
-    {/if}
+  {#if error}<div class="panel"><div class="page-pad"><EmptyState kind="error" text={error} /></div></div>{/if}
 
-    <div class="table-scroll">
+  <div class="panel">
+    <div class="table-scroll" class:table-busy={busy}>
       <table class="data-table">
         <thead>
           <tr><th>项目</th><th>前缀</th><th>状态</th><th>所有者</th><th>授权别名</th><th>到期时间</th><th>操作</th></tr>
         </thead>
         <tbody>
-          {#each keys as item (item.id)}
+          {#each filtered as item (item.id)}
             {@const st = statusOf(item)}
             <tr>
               <td class="strong-cell">{item.project}</td>
@@ -160,7 +178,7 @@
         </tbody>
       </table>
     </div>
-  </PageCard>
+  </div>
 </div>
 
 <Modal open={creating} title="新建访问密钥" onClose={() => (creating = false)}>

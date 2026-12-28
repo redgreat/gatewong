@@ -82,6 +82,7 @@ dispatch(Method, Action, Actor, Req) ->
 %% @end
 run(<<"GET">>, Action, _, _, Req) when
     Action =:= overview;
+    Action =:= trend;
     Action =:= requests;
     Action =:= cost_summary;
     Action =:= costs

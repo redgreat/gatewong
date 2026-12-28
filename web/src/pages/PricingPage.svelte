@@ -3,7 +3,7 @@
   import { Plus, Tags, Trash2 } from '@lucide/svelte';
   import { get, post, put } from '../api.js';
   import { dateTime } from '../api.js';
-  import PageCard from '../components/PageCard.svelte';
+  import PageToolbar from '../components/PageToolbar.svelte';
   import EmptyState from '../components/EmptyState.svelte';
 
   // 价格策略：按时段发布版本，再把采购策略绑到渠道模型、参考策略绑到别名。
@@ -94,17 +94,19 @@
   onMount(() => { void load(); });
 </script>
 
-<div class="page-body">
-  <PageCard eyebrow="Pricing" title="价格策略" description="单价按每百万 Token 填写，每个日期组须连续覆盖 0 到 1440 分钟。">
-    {#snippet actions()}
+<div class="page-fill">
+  <PageToolbar title="价格策略" subtitle="单价按每百万 Token 填写，每个日期组须连续覆盖 0 到 1440 分钟。">
+    {#snippet right()}
       {#if canWrite}
         <button onclick={() => { creating = true; error = ''; }}><Plus size={15} /> 新建策略</button>
       {/if}
     {/snippet}
+  </PageToolbar>
 
-    {#if error}<div class="page-pad"><EmptyState kind="error" text={error} /></div>{/if}
-    {#if feedback}<div class="page-pad"><p class="status-link success">{feedback}</p></div>{/if}
+  {#if error}<div class="panel"><div class="page-pad"><EmptyState kind="error" text={error} /></div></div>{/if}
+  {#if feedback}<div class="panel"><div class="page-pad"><p class="status-link success">{feedback}</p></div></div>{/if}
 
+  <div class="panel">
     <div class="page-pad">
       <label class="selector">查看策略
         <select value={policy} onchange={(e) => { policy = e.currentTarget.value; void run(history); }}>
@@ -169,11 +171,12 @@
         </div>
       {/if}
     </div>
-  </PageCard>
+  </div>
 </div>
 
-<div class="page-body">
-  <PageCard eyebrow="Bindings" title="策略绑定" description="采购价绑到渠道模型（每次尝试计费），参考价绑到别名（每请求最多一次）。">
+<div class="page-fill">
+  <PageToolbar title="策略绑定" subtitle="采购价绑到渠道模型（每次尝试计费），参考价绑到别名（每请求最多一次）。" />
+  <div class="panel">
     <div class="table-scroll">
       <table class="data-table">
         <thead><tr><th>对象</th><th>类型</th><th>当前策略</th></tr></thead>
@@ -216,7 +219,7 @@
         </tbody>
       </table>
     </div>
-  </PageCard>
+  </div>
 </div>
 
 {#if creating}

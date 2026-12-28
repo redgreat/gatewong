@@ -636,3 +636,44 @@ button.modal-backdrop:active:not(:disabled) { position: absolute; inset: 0; padd
   .step-line { flex: 0 1 20px; margin-bottom: 18px; }
   .object-picker { grid-template-columns: 1fr; }
 }
+
+/* ─── 页头工具栏（对应 ai-gateway-ui 的 PageToolbar） ─── */
+.page-toolbar {
+  margin-bottom: 16px;
+  padding: 16px 20px;
+  background: color-mix(in srgb, var(--surface) 86%, transparent);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--border-soft);
+  border-radius: 14px;
+  box-shadow: var(--shadow-sm);
+}
+.toolbar-main { display: flex; align-items: center; justify-content: space-between; gap: 14px 20px; flex-wrap: wrap; }
+.toolbar-left { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.toolbar-title { margin: 0; font-size: 19px; font-weight: 700; letter-spacing: -.02em; color: var(--text); }
+.toolbar-subtitle { color: var(--text-muted); font-size: 13px; }
+.toolbar-right { display: flex; align-items: center; gap: 10px; }
+.toolbar-filters { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border-soft); }
+
+/* ─── 筛选栏 ─── */
+.query-bar { display: flex; align-items: flex-end; justify-content: space-between; gap: 14px; flex-wrap: wrap; width: 100%; }
+.query-fields { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; }
+.query-fields label { display: flex; flex-direction: column; gap: 6px; color: var(--text-secondary); font-size: 12px; font-weight: 550; }
+.query-actions { display: flex; align-items: center; gap: 10px; }
+
+/* ─── 面板 ─── */
+.page-fill { display: flex; flex-direction: column; gap: 0; }
+.panel { margin-top: 16px; background: var(--surface); border: 1px solid var(--border-soft); border-radius: 14px; box-shadow: var(--shadow-sm); }
+.panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--border-soft); }
+.panel-head h2 { margin: 0; font-size: 15px; color: var(--text); }
+.panel-body { padding: 16px 20px 20px; }
+.page-pad { padding: 16px 20px; display: flex; flex-direction: column; gap: 14px; }
+
+/* ─── 指标卡 ─── */
+.metric-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px; }
+.metric-card { display: flex; flex-direction: column; gap: 6px; padding: 18px 20px; background: var(--surface); border: 1px solid var(--border-soft); border-radius: 14px; box-shadow: var(--shadow-sm); }
+.metric-card span { color: var(--text-muted); font-size: 12px; }
+.metric-card strong { font-size: 24px; font-weight: 700; color: var(--text); letter-spacing: -.02em; }
+.metric-card em { font-style: normal; color: var(--text-secondary); font-size: 12px; }
+
+/* ─── 表格加载态 ─── */
+.table-busy { opacity: .55; transition: opacity .15s ease; }

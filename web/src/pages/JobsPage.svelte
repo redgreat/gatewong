@@ -3,7 +3,7 @@
   import { RefreshCw } from '@lucide/svelte';
   import { get } from '../api.js';
   import { money, tokens, percent, dateTime } from '../api.js';
-  import PageCard from '../components/PageCard.svelte';
+  import PageToolbar from '../components/PageToolbar.svelte';
   import EmptyState from '../components/EmptyState.svelte';
 
   // 运营日报与后台任务：日报按租户与日期唯一，任务列表不暴露租约令牌与密钥。
@@ -45,15 +45,17 @@
   onMount(() => { void refresh(); });
 </script>
 
-<div class="page-body">
-  <PageCard eyebrow="Reports" title="运营日报" description="按上海自然日汇总，跨日结算与账单冲正会自动重算原请求日期。">
-    {#snippet actions()}
+<div class="page-fill">
+  <PageToolbar title="运营日报" subtitle="按上海自然日汇总，跨日结算与账单冲正会自动重算原请求日期。">
+    {#snippet right()}
       <button class="ghost" onclick={() => refresh()} disabled={busy}><RefreshCw size={15} /> 刷新</button>
     {/snippet}
+  </PageToolbar>
 
-    {#if error}<div class="page-pad"><EmptyState kind="error" text={error} /></div>{/if}
+  {#if error}<div class="panel"><div class="page-pad"><EmptyState kind="error" text={error} /></div></div>{/if}
 
-    <div class="table-scroll">
+  <div class="panel">
+    <div class="table-scroll" class:table-busy={busy}>
       <table class="data-table">
         <thead>
           <tr><th>日期</th><th>请求 / 尝试</th><th>成功率</th><th>首字 P95</th><th>Token</th><th>已确认 / 待核对</th><th>生成时间</th></tr>
@@ -82,17 +84,19 @@
         </tbody>
       </table>
     </div>
-  </PageCard>
+  </div>
 </div>
 
-<div class="page-body">
-  <PageCard eyebrow="Jobs" title="后台任务" description="每 20 秒安排一次；探测、日报与修复任务串行执行。">
-    {#snippet actions()}
+<div class="page-fill">
+  <PageToolbar title="后台任务" subtitle="每 20 秒安排一次；探测、日报与修复任务串行执行。">
+    {#snippet right()}
       <select aria-label="任务状态" value={state} disabled={busy} onchange={(e) => refresh(e.currentTarget.value)}>
         <option value="">所有状态</option>
         {#each Object.entries(states) as [key, name]}<option value={key}>{name}</option>{/each}
       </select>
     {/snippet}
+  </PageToolbar>
+  <div class="panel">
 
     <div class="table-scroll">
       <table class="data-table">
@@ -120,7 +124,7 @@
         </tbody>
       </table>
     </div>
-  </PageCard>
+  </div>
 </div>
 
 <style>

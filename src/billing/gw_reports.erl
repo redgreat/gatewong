@@ -157,6 +157,29 @@ report(overview, _) ->
     ];
 report(requests, Q) ->
     [calls(), page("calls", "started_at DESC,request_id DESC", Q)];
+%% 趋势图：按小时或按日分桶，返回请求数、成功数、Token 与首字 P95，供概览图表使用。
+report(trend, Q) ->
+    Expr =
+        case maps:get(<<"bucket">>, Q, <<"hour">>) of
+            <<"hour">> ->
+                "date_trunc('hour',started_at AT TIME ZONE 'Asia/Shanghai')";
+            <<"day">> ->
+                "((started_at AT TIME ZONE 'Asia/Shanghai')::date)";
+            _ ->
+                invalid()
+        end,
+    [
+        calls(),
+        " SELECT ",
+        Expr,
+        " AS bucket,count(*) AS request_count,\n"
+        "   count(*) FILTER (WHERE status='completed') AS success_count,\n"
+        "   coalesce(sum(attempt_count),0) AS attempt_count,\n"
+        "   count(first_content_ms) AS first_content_samples,\n"
+        "   round((percentile_cont(0.95) WITHIN GROUP (ORDER BY first_content_ms))::numeric,2) AS first_content_p95_ms,\n"
+        "   sum(total_tokens) AS total_tokens\n"
+        "   FROM calls GROUP BY 1 ORDER BY 1"
+    ];
 report(cost_summary, Q) ->
     {Dimension, Label} =
         case maps:get(<<"group_by">>, Q, <<"channel">>) of

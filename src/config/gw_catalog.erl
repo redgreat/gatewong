@@ -125,6 +125,10 @@ read_data(reconciliation, _) ->
         "          ORDER BY corrected_at DESC NULLS FIRST,started_at,request_id,seq LIMIT 200",
         [Tenant]
     );
+read_data(trend, Query) ->
+    {Tenant, _} = identity(),
+    {Sql, Params} = gw_reports:query(trend, Tenant, Query),
+    #{items => list(Sql, Params)};
 read_data(Action, Query) when
     Action =:= overview;
     Action =:= requests;

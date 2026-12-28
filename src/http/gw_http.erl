@@ -51,6 +51,7 @@ child_spec() ->
             {"/api/admin/jobs", gw_catalog_http, #{<<"GET">> => jobs}},
             {"/api/admin/daily-reports", gw_catalog_http, #{<<"GET">> => daily_reports}},
             {"/api/admin/overview", gw_catalog_http, #{<<"GET">> => overview}},
+            {"/api/admin/trend", gw_catalog_http, #{<<"GET">> => trend}},
             {"/api/admin/requests", gw_catalog_http, #{<<"GET">> => requests}},
             {"/api/admin/requests/:id", gw_catalog_http, #{<<"GET">> => request_detail}},
             {"/api/admin/costs/summary", gw_catalog_http, #{<<"GET">> => cost_summary}},

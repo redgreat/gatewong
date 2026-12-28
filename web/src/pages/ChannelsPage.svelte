@@ -3,7 +3,8 @@
   import { Plus, Plug, Power, Trash2, ShieldAlert } from '@lucide/svelte';
   import { get, post, patch, del } from '../api.js';
   import { dateTime } from '../api.js';
-  import PageCard from '../components/PageCard.svelte';
+  import PageToolbar from '../components/PageToolbar.svelte';
+  import QueryBar from '../components/QueryBar.svelte';
   import EmptyState from '../components/EmptyState.svelte';
   import Modal from '../components/Modal.svelte';
 
@@ -29,6 +30,16 @@
   let feedback = $state('');
   let creating = $state(false);
   let providerName = $state('');
+  let keyword = $state('');
+  let statusFilter = $state('');
+
+  let filtered = $derived(
+    channels.filter((item) => {
+      if (statusFilter && item.status !== statusFilter) return false;
+      if (keyword && !item.name.toLowerCase().includes(keyword.toLowerCase())) return false;
+      return true;
+    })
+  );
 
   let form = $state({ provider_id: '', protocol: 'openai_compatible', name: '', base_url: '', secret: '' });
   let editForm = $state(null);
@@ -158,26 +169,39 @@
   onMount(() => { void run(refresh); });
 </script>
 
-<div class="page-body">
-  <PageCard eyebrow="Catalog" title="渠道管理" description="新增渠道后先探测，通过再启用；地址或密钥变更会使其失效。">
-    {#snippet actions()}
+<div class="page-fill">
+  <PageToolbar title="渠道" subtitle="新增后先探测，通过再启用；地址或密钥变更会使其失效。">
+    {#snippet right()}
       {#if canWrite}
-        <button onclick={() => { creating = true; error = ''; }}>
-          <Plus size={15} /> 新增渠道
-        </button>
+        <button onclick={() => { creating = true; error = ''; }}><Plus size={15} /> 新建渠道</button>
       {/if}
     {/snippet}
+    {#snippet filters()}
+      <QueryBar loading={busy} onSearch={() => {}} onReset={() => { keyword = ''; statusFilter = ''; }}>
+        <label>渠道名称<input bind:value={keyword} placeholder="按名称筛选" /></label>
+        <label>状态
+          <select bind:value={statusFilter}>
+            <option value="">全部</option>
+            <option value="pending">待验证</option>
+            <option value="active">已启用</option>
+            <option value="disabled">已停用</option>
+          </select>
+        </label>
+      </QueryBar>
+    {/snippet}
+  </PageToolbar>
 
-    {#if error}<div class="page-pad"><EmptyState kind="error" text={error} /></div>{/if}
-    {#if feedback}<div class="page-pad"><p class="status-link success">{feedback}</p></div>{/if}
+  {#if error}<div class="panel"><div class="page-pad"><EmptyState kind="error" text={error} /></div></div>{/if}
+  {#if feedback}<div class="panel"><div class="page-pad"><p class="status-link success">{feedback}</p></div></div>{/if}
 
-    <div class="table-scroll">
+  <div class="panel">
+    <div class="table-scroll" class:table-busy={busy}>
       <table class="data-table">
         <thead>
           <tr><th>渠道</th><th>协议</th><th>计费</th><th>状态</th><th>探测错误</th><th>上游地址</th></tr>
         </thead>
         <tbody>
-          {#each channels as item (item.id)}
+          {#each filtered as item (item.id)}
             <tr class="clickable" class:selected={channel?.id === item.id} onclick={() => open(item)}>
               <td class="strong-cell">{item.name}</td>
               <td>{protocols[item.protocol] ?? item.protocol}</td>
@@ -192,7 +216,6 @@
         </tbody>
       </table>
     </div>
-
     {#if canWrite}
       <div class="page-pad">
         <div class="inline-form">
@@ -201,7 +224,7 @@
         </div>
       </div>
     {/if}
-  </PageCard>
+  </div>
 </div>
 
 {#if channel}
