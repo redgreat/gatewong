@@ -1,0 +1,155 @@
+<script>
+  import { onMount } from 'svelte';
+  import { CheckCircle2, RefreshCw } from '@lucide/svelte';
+  import { get, post } from '../api.js';
+  import { money, tokens, dateTime } from '../api.js';
+  import PageCard from '../components/PageCard.svelte';
+  import EmptyState from '../components/EmptyState.svelte';
+
+  // 账单对账：按上游账单确认采购金额，系统据此释放或调整预算预留。
+  let { canWrite = false, models = [] } = $props();
+
+  let reviews = $state([]);
+  let costs = $state([]);
+  let busy = $state(false);
+  let error = $state('');
+  let feedback = $state('');
+  let forms = $state({});
+
+  async function run(task) {
+    if (busy) return;
+    busy = true;
+    error = '';
+    try {
+      await task();
+    } catch (failure) {
+      error = failure.message;
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function load() {
+    await run(async () => {
+      [reviews, costs] = await Promise.all([get('reconciliation'), get('costs')]);
+    });
+  }
+
+  function modelName(id) {
+    return models.find((model) => model.id === id)?.upstream_model ?? id;
+  }
+
+  function field(item, key, value) {
+    forms = { ...forms, [item.request_id + '/' + item.seq]: { ...(forms[item.request_id + '/' + item.seq] ?? {}), [key]: value } };
+  }
+
+  async function reconcile(item) {
+    const key = item.request_id + '/' + item.seq;
+    const data = forms[key] ?? {};
+    if (!data.amount || !data.evidence) {
+      error = '请填写账单金额与上游账单编号。';
+      return;
+    }
+    if (!confirm('按上游账单确认采购金额 ' + data.amount + ' ' + (data.currency || item.currency || '') + ' 并调整预算？提交后无法覆盖。')) return;
+    await run(async () => {
+      await post('requests/' + item.request_id + '/reconcile', {
+        seq: item.seq,
+        currency: data.currency || item.currency,
+        amount: data.amount,
+        evidence: data.evidence
+      });
+      feedback = '已确认 ' + item.request_id + ' 尝试 ' + item.seq;
+      await load();
+    });
+  }
+
+  onMount(() => { void load(); });
+</script>
+
+<div class="page-body">
+  <PageCard eyebrow="Reconciliation" title="采购账单核对" description="断流或费用未知的尝试在此按上游账单确认，系统不会重发请求。">
+    {#snippet actions()}
+      <button class="ghost" onclick={load} disabled={busy}><RefreshCw size={15} /> 刷新</button>
+    {/snippet}
+
+    {#if error}<div class="page-pad"><EmptyState kind="error" text={error} /></div>{/if}
+    {#if feedback}<div class="page-pad"><p class="status-link success">{feedback}</p></div>{/if}
+
+    <div class="table-scroll">
+      <table class="data-table">
+        <thead><tr><th>请求</th><th>尝试</th><th>渠道模型</th><th>状态</th><th>原金额</th><th>确认金额</th><th>凭据</th></tr></thead>
+        <tbody>
+          {#each reviews as item (item.request_id + '/' + item.seq)}
+            <tr>
+              <td><button class="link-button" onclick={() => (forms = { ...forms, open: item.request_id })}>{item.request_id}</button></td>
+              <td>{item.seq}</td>
+              <td>{modelName(item.channel_model_id)}</td>
+              <td>
+                <span class="status-link" class:success={item.confirmed_amount !== null} class:danger={item.confirmed_amount === null}>
+                  {item.confirmed_amount !== null ? '已核对' : '待核对'}
+                </span>
+              </td>
+              <td>{money(item.original_amount, item.currency)}</td>
+              <td>{money(item.confirmed_amount, item.confirmed_currency ?? item.currency)}</td>
+              <td>{item.evidence ?? '—'}</td>
+            </tr>
+            {#if item.confirmed_amount === null && canWrite}
+              <tr class="form-row">
+                <td colspan="7">
+                  <div class="reconcile-form">
+                    <label>币种<input value={item.currency ?? ''} readonly={!!item.currency} pattern="[A-Z]{3}"
+                      oninput={(e) => field(item, 'currency', e.currentTarget.value)} /></label>
+                    <label>账单金额<input inputmode="decimal" placeholder="0.00000000"
+                      oninput={(e) => field(item, 'amount', e.currentTarget.value)} /></label>
+                    <label>上游账单编号<input maxlength="100" placeholder="statement-123"
+                      oninput={(e) => field(item, 'evidence', e.currentTarget.value)} /></label>
+                    <button onclick={() => reconcile(item)} disabled={busy}><CheckCircle2 size={15} /> 确认并修复预算</button>
+                  </div>
+                </td>
+              </tr>
+            {/if}
+          {:else}
+            <tr class="empty-row"><td colspan="7">暂无核对记录</td></tr>
+          {/each}
+        </tbody>
+      </table>
+    </div>
+  </PageCard>
+</div>
+
+<div class="page-body">
+  <PageCard eyebrow="Costs" title="最近费用明细" description="采购与参考费用分列，各币种独立统计。">
+    {#snippet actions()}
+      <button class="ghost" onclick={load} disabled={busy}><RefreshCw size={15} /> 刷新明细</button>
+    {/snippet}
+
+    <div class="table-scroll">
+      <table class="data-table">
+        <thead><tr><th>请求</th><th>尝试</th><th>类型</th><th>金额</th><th>状态</th><th>Token</th><th>开始时间</th></tr></thead>
+        <tbody>
+          {#each costs as cost (cost.request_id + '/' + cost.seq + '/' + cost.kind)}
+            <tr>
+              <td>{cost.request_id}</td>
+              <td>{cost.seq}</td>
+              <td><span class="pill">{cost.kind === 'purchase' ? '采购' : '参考'}</span></td>
+              <td>{money(cost.confirmed_amount ?? cost.amount, cost.confirmed_currency ?? cost.currency)}</td>
+              <td>{cost.confirmed_amount != null ? '已核对' : cost.status}</td>
+              <td>{tokens(cost.usage?.total_tokens)}</td>
+              <td>{dateTime(cost.started_at)}</td>
+            </tr>
+          {:else}
+            <tr class="empty-row"><td colspan="7">暂无费用记录</td></tr>
+          {/each}
+        </tbody>
+      </table>
+    </div>
+  </PageCard>
+</div>
+
+<style>
+  .page-pad { padding: 16px 24px; }
+  .form-row td { background: var(--surface-subtle); padding: 0; }
+  .reconcile-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; padding: 14px 18px; }
+  .reconcile-form label { display: flex; flex-direction: column; gap: 6px; color: var(--text-secondary); font-size: 12px; }
+  .reconcile-form input { width: 10rem; }
+</style>

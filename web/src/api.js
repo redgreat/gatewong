@@ -1,0 +1,106 @@
+// 管理接口的统一封装：集中处理 CSRF、业务错误码与会话失效。
+// 所有页面通过它访问 /api/admin，避免各处重复拼头和处理错误。
+
+const ERRORS = {
+  duplicate: '此名称或标识已存在。',
+  invalid_payload: '提交的内容不合法，请检查后重试。',
+  invalid_reference: '引用的对象不存在或已被删除。',
+  invalid_alias: '别名不合法或尚未发布。',
+  invalid_currency: '币种与已确认的币种不一致。',
+  unsupported_protocol: '不支持的渠道协议。',
+  unsupported_parameter: '上游协议不支持该参数。',
+  not_found: '对象不存在或已被删除。',
+  channel_not_verified: '渠道尚未通过探测，不能启用。',
+  channel_in_use: '停用后以下别名将失去可用线路。',
+  no_eligible_routes: '没有可用的线路，无法发布。',
+  stale_probe: '探测结果已过期，请重新探测。',
+  correction_conflict: '该尝试已有不同的核对结果。',
+  unauthenticated: '会话已过期，请重新登录。',
+  forbidden: '此账号没有该操作权限。'
+};
+
+export class ApiError extends Error {
+  constructor(status, code, payload) {
+    super(ERRORS[code] || `操作失败（${status}）`);
+    this.status = status;
+    this.code = code;
+    this.payload = payload;
+  }
+}
+
+let csrfToken = '';
+
+export function setCsrf(token) {
+  csrfToken = token || '';
+}
+
+export function getCsrf() {
+  return csrfToken;
+}
+
+export async function request(path, { method = 'GET', body } = {}) {
+  const headers = {};
+  if (method !== 'GET' && csrfToken) headers['X-CSRF-Token'] = csrfToken;
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+
+  let response;
+  try {
+    response = await fetch('/api/admin/' + path, {
+      method,
+      headers,
+      cache: 'no-store',
+      body: body === undefined ? undefined : JSON.stringify(body)
+    });
+  } catch {
+    throw new ApiError(0, 'network', null);
+  }
+
+  if (response.status === 204) return null;
+
+  let data = null;
+  const text = await response.text();
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = null;
+    }
+  }
+
+  if (!response.ok) {
+    throw new ApiError(response.status, data?.error, data);
+  }
+  return data;
+}
+
+export const get = (path) => request(path);
+export const post = (path, body = {}) => request(path, { method: 'POST', body });
+export const put = (path, body = {}) => request(path, { method: 'PUT', body });
+export const patch = (path, body = {}) => request(path, { method: 'PATCH', body });
+export const del = (path) => request(path, { method: 'DELETE' });
+
+// 把 API 返回的金额（8 位小数字符串）格式化成易读形式。
+export function money(value, currency = '') {
+  if (value === null || value === undefined || value === '') return '—';
+  const num = Number(value);
+  if (!Number.isFinite(num)) return String(value);
+  const text = num.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 8 });
+  return currency ? `${text} ${currency}` : text;
+}
+
+export function tokens(value) {
+  if (value === null || value === undefined) return '—';
+  return Number(value).toLocaleString('zh-CN');
+}
+
+export function dateTime(value) {
+  if (!value) return '—';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return date.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
+}
+
+export function percent(value) {
+  if (value === null || value === undefined) return '—';
+  return `${Number(value).toFixed(2)}%`;
+}

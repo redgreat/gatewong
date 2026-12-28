@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { Waypoints } from '@lucide/svelte';
 
-  let { account = $bindable(null) } = $props();
+  let { account = $bindable(null), onAccountChange } = $props();
   let loginname = $state('');
   let password = $state('');
   let pending = $state(true);
@@ -11,8 +11,12 @@
   async function loadSession() {
     try {
       const response = await fetch('/api/admin/session', { cache: 'no-store' });
-      if (response.ok) account = await response.json();
-      else if (response.status !== 401) error = message(response.status, 'session');
+      if (response.ok) {
+        account = await response.json();
+        onAccountChange?.(account);
+      } else if (response.status !== 401) {
+        error = message(response.status, 'session');
+      }
     } catch {
       error = '无法连接管理接口。';
     } finally {
@@ -37,8 +41,11 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ loginname, password })
       });
-      if (response.ok) await loadSession();
-      else error = message(response.status, 'login');
+      if (response.ok) {
+        await loadSession();
+      } else {
+        error = message(response.status, 'login');
+      }
       if (response.ok && !account && !error) error = '浏览器未保留会话，请通过 HTTPS 打开管理台。';
     } catch {
       error = '无法连接管理接口。';
@@ -56,8 +63,12 @@
         method: 'POST',
         headers: { 'X-CSRF-Token': account.csrf_token }
       });
-      if (response.ok || response.status === 401) account = null;
-      else error = message(response.status, 'logout');
+      if (response.ok || response.status === 401) {
+        account = null;
+        onAccountChange?.(null);
+      } else {
+        error = message(response.status, 'logout');
+      }
     } catch {
       error = '无法连接管理接口。';
     } finally {
@@ -212,7 +223,7 @@
     color: var(--primary);
     box-shadow: 0 0 0 1px color-mix(in srgb, var(--primary) 25%, transparent), 0 0 18px var(--primary-glow);
   }
-  .login-title { font-size: 22px; font-weight: 720; letter-spacing: -.02em; color: var(--text); }
+  .login-title { font-size: clamp(18px, 5.4vw, 22px); font-weight: 720; letter-spacing: -.02em; color: var(--text); white-space: nowrap; }
   .login-sub { margin: 10px 0 0; text-align: center; color: var(--text-muted); font-size: 13px; }
 
   .login-form { display: flex; flex-direction: column; gap: 18px; margin-top: 28px; }

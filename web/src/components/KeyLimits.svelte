@@ -1,5 +1,9 @@
 <script>
-  let { api, item, canWrite } = $props();
+  import { get, put } from '../api.js';
+  import { money } from '../api.js';
+
+  // 单个密钥的限流与月度预算：嵌在密钥列表下方，展开时才拉取。
+  let { item, canWrite = false } = $props();
   let busy = $state(false);
   let error = $state('');
   let limits = $state(null);
@@ -15,60 +19,83 @@
     error = '';
     const path = 'keys/' + item.id + '/';
     try {
-      if (resource) await api(path + resource, 'PUT', data);
-      limits = await api(path + 'limits');
-      budgets = await api(path + 'budgets');
+      if (resource) await put(path + resource, data);
+      [limits, budgets] = await Promise.all([get(path + 'limits'), get(path + 'budgets')]);
+      const first = budgets[0];
+      if (first) {
+        currency = first.currency;
+        mode = first.mode;
+        ceiling = first.ceiling;
+      }
     } catch (failure) {
       error = failure.message;
     } finally {
       busy = false;
     }
   }
+
+  function editable() {
+    return canWrite && item.active && !busy;
+  }
 </script>
 
-<details ontoggle={event => { if (event.currentTarget.open) void load(); }}>
-  <summary>限流与月度预算</summary>
-  {#if error}<p role="alert">{error}</p>{/if}
+<div class="limits">
+  <div class="limits-head">
+    <span>限流与月度预算</span>
+    <button class="ghost small" disabled={busy} onclick={() => load()}>刷新余额</button>
+  </div>
+
+  {#if error}<p class="inline-error">{error}</p>{/if}
+
   {#if limits}
-    <fieldset disabled={busy || !canWrite || !item.active}>
-      <legend>每分钟限额与并发上限（0 表示不限）</legend>
-      <form onsubmit={event => { event.preventDefault(); void load('limits', limits); }}>
-        <label>RPM<input type="number" required min="0" bind:value={limits.rpm}></label>
-        <label>TPM<input type="number" required min="0" bind:value={limits.tpm}></label>
-        <label>并发<input type="number" required min="0" bind:value={limits.concurrency}></label>
-        {#if canWrite}<button>保存限流</button>{/if}
-      </form>
-      {#each budgets as row}
-        <p>{row.currency} · {labels[row.mode]} · 上限 {row.ceiling} · 已用 {row.spent} · 预留 {row.reserved}
-          {row.at_limit && row.mode !== 'off' ? ' · 已达上限' : ''}
-          {#if canWrite}
-            <button onclick={() => { currency = row.currency; mode = row.mode; ceiling = row.ceiling; }}>编辑</button>
-          {/if}
-        </p>
-      {/each}
+    <div class="limits-grid">
+      <label>RPM<input type="number" min="0" bind:value={limits.rpm} disabled={!editable()} /></label>
+      <label>TPM<input type="number" min="0" bind:value={limits.tpm} disabled={!editable()} /></label>
+      <label>并发<input type="number" min="0" bind:value={limits.concurrency} disabled={!editable()} /></label>
       {#if canWrite}
-        <form onsubmit={event => { event.preventDefault(); void load('budgets', { currency, mode, ceiling }); }}>
-          <label>币种<input required pattern="[A-Z]{3}" bind:value={currency}></label>
-          <label>月度上限<input required inputmode="decimal" bind:value={ceiling}></label>
-          <label>模式<select bind:value={mode}>
-            {#each Object.entries(labels) as [key, label]}<option value={key}>{label}</option>{/each}
-          </select></label>
-          <button>保存预算</button>
-        </form>
+        <button class="ghost" disabled={!editable()} onclick={() => load('limits', limits)}>保存限流</button>
       {/if}
-    </fieldset>
-    <button disabled={busy} onclick={() => load()}>刷新余额</button>
+    </div>
+    <p class="record-count">RPM 统计最近 60 秒准入次数，TPM 含在途预估，0 表示不限。</p>
+
+    {#each budgets as row}
+      <div class="budget-row">
+        <span class="pill">{row.currency}</span>
+        <span>{labels[row.mode]}</span>
+        <span>上限 {money(row.ceiling)}</span>
+        <span>已用 {money(row.spent)}</span>
+        <span>预留 {money(row.reserved)}</span>
+        {#if row.at_limit && row.mode !== 'off'}<span class="pill danger">已达上限</span>{/if}
+        {#if canWrite}
+          <button class="link-button" onclick={() => { currency = row.currency; mode = row.mode; ceiling = row.ceiling; }}>编辑</button>
+        {/if}
+      </div>
+    {/each}
+
+    {#if canWrite}
+      <div class="limits-grid">
+        <label>币种<input pattern="[A-Z]{3}" bind:value={currency} disabled={!editable()} /></label>
+        <label>月度上限<input inputmode="decimal" bind:value={ceiling} disabled={!editable()} /></label>
+        <label>模式
+          <select bind:value={mode} disabled={!editable()}>
+            {#each Object.entries(labels) as [key, label]}<option value={key}>{label}</option>{/each}
+          </select>
+        </label>
+        <button class="ghost" disabled={!editable()} onclick={() => load('budgets', { currency, mode, ceiling })}>保存预算</button>
+      </div>
+    {/if}
+  {:else}
+    <button class="ghost" disabled={busy} onclick={() => load()}>加载限流与预算</button>
   {/if}
-</details>
+</div>
 
 <style>
-  details { margin: 12px 0; }
-  summary { cursor: pointer; color: #1d4ed8; }
-  fieldset { margin: 12px 0; border: 1px solid #e2e8f0; min-width: 0; }
-  form { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
-  label { display: grid; gap: 4px; }
-  input, select, button { font: inherit; border: 1px solid #94a3b8; border-radius: 6px; padding: 6px; }
-  input { width: 9rem; }
-  button { color: #1d4ed8; background: #eff6ff; cursor: pointer; }
-  [role=alert] { color: #991b1b; }
+  .limits { padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; }
+  .limits-head { display: flex; align-items: center; justify-content: space-between; font-size: 13px; font-weight: 650; color: var(--text); }
+  .limits-grid { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
+  .limits-grid label { display: flex; flex-direction: column; gap: 6px; color: var(--text-secondary); font-size: 12px; }
+  .limits-grid input { width: 10rem; }
+  .budget-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; font-size: 13px; color: var(--text-secondary); }
+  .pill.danger { color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent); }
+  .ghost.small { padding: 6px 10px; font-size: 12px; }
 </style>

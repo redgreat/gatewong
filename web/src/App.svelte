@@ -1,14 +1,49 @@
 <script>
   import { onMount } from 'svelte';
-  import Catalog from './components/Catalog.svelte';
+  import Sidebar from './components/Sidebar.svelte';
+  import Topbar from './components/Topbar.svelte';
   import AdminSession from './components/AdminSession.svelte';
-  import { Activity, RefreshCw } from '@lucide/svelte';
+  import DashboardPage from './pages/DashboardPage.svelte';
+  import ChannelsPage from './pages/ChannelsPage.svelte';
+  import RoutingPage from './pages/RoutingPage.svelte';
+  import PricingPage from './pages/PricingPage.svelte';
+  import KeysPage from './pages/KeysPage.svelte';
+  import CallLogsPage from './pages/CallLogsPage.svelte';
+  import ReconcilePage from './pages/ReconcilePage.svelte';
+  import JobsPage from './pages/JobsPage.svelte';
+  import { setCsrf, get } from './api.js';
+
+  // 布局壳：左侧菜单切换视图，顶部显示状态与账户；未登录时全屏登录页。
+  const validViews = ['dashboard', 'channels', 'routing', 'pricing', 'keys', 'logs', 'reconcile', 'jobs'];
 
   let account = $state(null);
   let status = $state('检查中');
   let checking = $state(false);
+  let signingOut = $state(false);
+  let view = $state(initialView());
+  let collapsed = $state(typeof localStorage !== 'undefined' && localStorage.getItem('gw-sidebar') === 'collapsed');
 
-  async function refresh() {
+  // 目录数据由渠道页与路由页共同维护，价格页与对账页复用。
+  let channels = $state([]);
+  let models = $state([]);
+  let aliases = $state([]);
+
+  function initialView() {
+    const hash = typeof location !== 'undefined' ? location.hash.replace(/^#\/?/, '') : '';
+    return validViews.includes(hash) ? hash : 'dashboard';
+  }
+
+  function syncHash(next) {
+    if (typeof history !== 'undefined') history.replaceState(null, '', '#/' + next);
+  }
+
+  $effect(() => {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('gw-sidebar', collapsed ? 'collapsed' : 'expanded');
+    }
+  });
+
+  async function refreshStatus() {
     checking = true;
     try {
       const response = await fetch('/ready', { cache: 'no-store' });
@@ -20,78 +55,88 @@
     }
   }
 
-  onMount(() => { void refresh(); });
+  async function loadCatalog() {
+    try {
+      [channels, aliases] = await Promise.all([get('channels'), get('aliases')]);
+      const all = [];
+      for (const item of channels) all.push(...(await get('channels/' + item.id + '/models')));
+      models = all;
+    } catch {
+      // 目录加载失败不阻塞页面；各页面会自行展示错误。
+    }
+  }
+
+  async function signOut() {
+    if (!account) return;
+    signingOut = true;
+    try {
+      await fetch('/api/admin/logout', {
+        method: 'POST',
+        headers: { 'X-CSRF-Token': account.csrf_token }
+      });
+      account = null;
+      setCsrf('');
+    } finally {
+      signingOut = false;
+    }
+  }
+
+  function onAccountChange(next) {
+    account = next;
+    setCsrf(next?.csrf_token ?? '');
+    if (next) void loadCatalog();
+  }
+
+  onMount(() => {
+    // 与 mergewong 一致：默认深色，记住用户选择。
+    try {
+      const saved = localStorage.getItem('gw-theme');
+      if (saved) document.documentElement.dataset.theme = saved;
+    } catch {
+      // 隐私模式下读取失败时使用默认深色。
+    }
+    void refreshStatus();
+  });
 </script>
 
-<div class="layout" class:solo={!account}>
-  {#if account}
-    <aside>
-      <strong>GateWong</strong>
-      <a href="/admin/" aria-current="page"><Activity size={18} /> 服务状态</a>
-      <a href="#operations">运营概览与日志</a>
-    </aside>
-  {/if}
-  <main>
-    <h1>服务状态</h1>
-    <AdminSession bind:account />
-    {#if account}
-      <Catalog {account} />
-      <section aria-label="网关就绪状态">
-        <div>
-          <h2>网关就绪状态</h2>
-          <p role="status">{status}</p>
-        </div>
-        <button onclick={refresh} disabled={checking}><RefreshCw size={16} /> 刷新</button>
-      </section>
-    {/if}
-  </main>
-</div>
+{#if account}
+  <div class="layout">
+    <Sidebar bind:view bind:collapsed role={account.role} />
+    <div class="content">
+      <Topbar
+        {account}
+        {status}
+        {checking}
+        onRefresh={refreshStatus}
+        onSignOut={signOut}
+        pending={signingOut}
+      />
+      <div class="page-body">
+        {#if view === 'dashboard'}
+          <DashboardPage {aliases} />
+        {:else if view === 'channels'}
+          <ChannelsPage canWrite={account.role === 'admin'} onCatalogChange={loadCatalog} />
+        {:else if view === 'routing'}
+          <RoutingPage canWrite={account.role === 'admin'} onCatalogChange={loadCatalog} />
+        {:else if view === 'pricing'}
+          <PricingPage canWrite={account.role === 'admin'} {channels} {models} {aliases} onCatalogChange={loadCatalog} />
+        {:else if view === 'keys'}
+          <KeysPage {aliases} canWrite={account.role === 'admin'} />
+        {:else if view === 'logs'}
+          <CallLogsPage {aliases} />
+        {:else if view === 'reconcile'}
+          <ReconcilePage canWrite={account.role === 'admin'} {models} />
+        {:else if view === 'jobs'}
+          <JobsPage {channels} />
+        {/if}
+      </div>
+    </div>
+  </div>
+{:else}
+  <AdminSession account={null} onAccountChange={onAccountChange} />
+{/if}
 
 <style>
-  /* 主题变量与 mergewong 的浅色主题保持一致 */
-  :global(:root) {
-    --bg: #f4f7fb;
-    --sidebar: #ffffff;
-    --surface: #ffffff;
-    --surface-subtle: #f7f9fc;
-    --border: #dbe3ef;
-    --text: #182234;
-    --text-secondary: #56657a;
-    --text-muted: #8491a4;
-    --primary: #315fda;
-    --primary-soft: rgba(49, 95, 218, .09);
-    --primary-glow: rgba(49, 95, 218, .22);
-    --primary-grad: linear-gradient(135deg, #4a74e8 0%, #2f55c8 100%);
-    --primary-grad-hover: linear-gradient(135deg, #5480f0 0%, #3a5fd6 100%);
-    --success: #168866;
-    --danger: #d44957;
-    --shadow: 0 14px 36px rgba(29, 48, 79, .08);
-    --shadow-sm: 0 2px 8px rgba(29, 48, 79, .06);
-  }
-  :global(body) {
-    margin: 0;
-    background: var(--bg);
-    color: var(--text);
-    font: 16px Inter, "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
-  }
-  .layout { min-height: 100vh; display: grid; grid-template-columns: 220px minmax(0, 1fr); }
-  .layout.solo { display: block; }
-  .layout.solo main { padding: 0; }
-  .layout.solo h1 { display: none; }
-  aside { background: var(--sidebar); padding: 24px; border-right: 1px solid var(--border); }
-  aside strong { font-size: 22px; color: var(--text); }
-  a, button { display: inline-flex; align-items: center; gap: 8px; }
-  a { margin-top: 24px; padding: 10px; border-radius: 8px; background: var(--primary-soft); color: var(--primary); text-decoration: none; }
-  main { padding: clamp(20px, 5vw, 56px); }
-  h1 { margin: 0 0 24px; font-size: 28px; color: var(--text); }
-  section { display: flex; justify-content: space-between; align-items: center; gap: 16px; max-width: 720px; padding: 24px; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow-sm); }
-  h2 { margin: 0; font-size: 18px; }
-  p { margin: 12px 0 0; }
-  button { padding: 8px 12px; border: 1px solid var(--primary); border-radius: 8px; background: var(--surface); color: var(--primary); font: inherit; cursor: pointer; }
-  button:disabled { opacity: .6; cursor: wait; }
-  @media (max-width: 620px) {
-    .layout { display: block; }
-    aside { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
-    a { margin-top: 0; }
-  }
+  .content { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .content > .page-body { flex: 1; padding-bottom: 40px; }
 </style>
