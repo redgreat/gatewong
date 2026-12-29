@@ -101,7 +101,7 @@
 
 {#if account}
   <div class="layout">
-    <Sidebar bind:view bind:collapsed role={account.role} />
+    <Sidebar bind:view bind:collapsed />
     <div class="content">
       <Topbar
         {account}

@@ -12,7 +12,7 @@
     Tags
   } from '@lucide/svelte';
 
-  let { view = $bindable('dashboard'), collapsed = $bindable(false), role = 'viewer' } = $props();
+  let { view = $bindable('dashboard'), collapsed = $bindable(false) } = $props();
 
   // 菜单顺序与分组参照 ai-gateway-ui：概览、目录、路由、价格、密钥、日志、对账、报表。
   const items = [
@@ -65,6 +65,6 @@
   </nav>
 
   <div class="sidebar-footer">
-    <span class="sidebar-copyright">{role === 'admin' ? '管理员' : '只读'} · © {new Date().getFullYear()} wangcw</span>
+    <span class="sidebar-copyright">© {new Date().getFullYear()} wangcw</span>
   </div>
 </aside>

@@ -7,6 +7,7 @@
   import QueryBar from '../components/QueryBar.svelte';
   import Drawer from '../components/Drawer.svelte';
   import EmptyState from '../components/EmptyState.svelte';
+  import Pager from '../components/Pager.svelte';
 
   // 价格策略：列表只展示策略本身，版本与发布表单收在右侧抽屉里。
   const prices = [
@@ -24,6 +25,7 @@
   let bindings = $state([]);
   let policy = $state(null);
   let keyword = $state('');
+  $effect(() => { keyword; page = 1; });
   let busy = $state(false);
   let error = $state('');
   let feedback = $state('');
@@ -39,6 +41,10 @@
   function period() {
     return { day_type: 'ALL', start_min: 0, end_min: 1440, input_price: '', output_price: '' };
   }
+
+  const PAGE_SIZE = 10;
+  let page = $state(1);
+  let paged = $derived(filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE));
 
   async function run(task) {
     if (busy) return;
@@ -141,7 +147,7 @@
       <table class="data-table">
         <thead><tr><th>策略名称</th><th>版本数</th><th>已绑定对象</th><th></th></tr></thead>
         <tbody>
-          {#each filtered as item (item.id)}
+          {#each paged as item (item.id)}
             <tr class="clickable" onclick={() => open(item)}>
               <td class="strong-cell">{item.name}</td>
               <td>{versions.length && policy?.id === item.id ? versions.length : '—'}</td>
@@ -159,6 +165,8 @@
         </tbody>
       </table>
     </div>
+      <Pager page={page} pageSize={PAGE_SIZE} total={filtered.length}
+        hasMore={page * PAGE_SIZE < filtered.length} onChange={(p) => (page = p)} />
   </div>
 </div>
 

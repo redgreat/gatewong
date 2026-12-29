@@ -125,6 +125,13 @@ read_data(reconciliation, _) ->
         "          ORDER BY corrected_at DESC NULLS FIRST,started_at,request_id,seq LIMIT 200",
         [Tenant]
     );
+read_data(Action, Query) when
+    Action =:= request_count;
+    Action =:= cost_count
+->
+    {Tenant, _} = identity(),
+    {Sql, Params} = gw_reports:query(Action, Tenant, Query),
+    one(list(Sql, Params));
 read_data(trend, Query) ->
     {Tenant, _} = identity(),
     {Sql, Params} = gw_reports:query(trend, Tenant, Query),

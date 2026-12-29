@@ -6,6 +6,7 @@
   import PageToolbar from '../components/PageToolbar.svelte';
   import QueryBar from '../components/QueryBar.svelte';
   import EmptyState from '../components/EmptyState.svelte';
+  import Pager from '../components/Pager.svelte';
   import Modal from '../components/Modal.svelte';
   import Drawer from '../components/Drawer.svelte';
 
@@ -32,6 +33,7 @@
   let creating = $state(false);
   let providerName = $state('');
   let keyword = $state('');
+  $effect(() => { keyword; page = 1; });
   let statusFilter = $state('');
 
   let filtered = $derived(
@@ -45,6 +47,10 @@
   let form = $state({ provider_id: '', protocol: 'openai_compatible', name: '', base_url: '', secret: '' });
   let editForm = $state(null);
   let modelForm = $state({ upstream_model: '', input_token_bound: '', output_token_bound: '' });
+
+  const PAGE_SIZE = 10;
+  let page = $state(1);
+  let paged = $derived(filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE));
 
   async function run(task) {
     if (busy) return;
@@ -202,7 +208,7 @@
           <tr><th>渠道</th><th>协议</th><th>计费</th><th>状态</th><th>探测错误</th><th>上游地址</th></tr>
         </thead>
         <tbody>
-          {#each filtered as item (item.id)}
+          {#each paged as item (item.id)}
             <tr class="clickable" class:selected={channel?.id === item.id} onclick={() => open(item)}>
               <td class="strong-cell">{item.name}</td>
               <td>{protocols[item.protocol] ?? item.protocol}</td>
@@ -217,6 +223,8 @@
         </tbody>
       </table>
     </div>
+      <Pager page={page} pageSize={PAGE_SIZE} total={filtered.length}
+        hasMore={page * PAGE_SIZE < filtered.length} onChange={(p) => (page = p)} />
     {#if canWrite}
       <div class="page-pad">
         <div class="inline-form">

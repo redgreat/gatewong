@@ -5,6 +5,7 @@
   import { money, tokens, percent, dateTime } from '../api.js';
   import PageToolbar from '../components/PageToolbar.svelte';
   import EmptyState from '../components/EmptyState.svelte';
+  import Pager from '../components/Pager.svelte';
 
   // 运营日报与后台任务：日报按租户与日期唯一，任务列表不暴露租约令牌与密钥。
   const states = { queued: '等待执行', running: '执行中', done: '已完成', failed: '失败' };
@@ -17,6 +18,11 @@
   let busy = $state(false);
   let error = $state('');
   let tab = $state('reports');
+
+  const PAGE_SIZE = 10;
+  let page = $state(1);
+  let pagedReports = $derived(reports.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE));
+  let pagedJobs = $derived(jobs.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE));
 
   async function refresh(filter = state) {
     if (busy) return;
@@ -75,7 +81,7 @@
             <tr><th>日期</th><th>请求 / 尝试</th><th>成功率</th><th>首字 P95</th><th>Token</th><th>已确认 / 待核对</th><th>生成时间</th></tr>
           </thead>
           <tbody>
-            {#each reports as { summary: s, report_day, job_state, generated_at } (report_day)}
+            {#each pagedReports as { summary: s, report_day, job_state, generated_at } (report_day)}
               <tr>
                 <td class="strong-cell">
                   {report_day}
@@ -97,13 +103,15 @@
             {/each}
           </tbody>
         </table>
+        <Pager page={page} pageSize={PAGE_SIZE} total={reports.length}
+          hasMore={page * PAGE_SIZE < reports.length} onChange={(p) => (page = p)} />
       {:else}
         <table class="data-table">
           <thead>
             <tr><th>任务</th><th>状态</th><th>尝试次数</th><th>计划时间</th><th>租约到期</th><th>结束时间</th><th>最近错误</th></tr>
           </thead>
           <tbody>
-            {#each jobs as job (job.job_key)}
+            {#each pagedJobs as job (job.job_key)}
               <tr>
                 <td>{jobLabel(job)}</td>
                 <td>
@@ -122,6 +130,8 @@
             {/each}
           </tbody>
         </table>
+        <Pager page={page} pageSize={PAGE_SIZE} total={jobs.length}
+          hasMore={page * PAGE_SIZE < jobs.length} onChange={(p) => (page = p)} />
       {/if}
     </div>
   </div>

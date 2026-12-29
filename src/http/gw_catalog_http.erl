@@ -83,6 +83,8 @@ dispatch(Method, Action, Actor, Req) ->
 run(<<"GET">>, Action, _, _, Req) when
     Action =:= overview;
     Action =:= trend;
+    Action =:= request_count;
+    Action =:= cost_count;
     Action =:= requests;
     Action =:= cost_summary;
     Action =:= costs

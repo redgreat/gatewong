@@ -6,6 +6,7 @@
   import PageToolbar from '../components/PageToolbar.svelte';
   import QueryBar from '../components/QueryBar.svelte';
   import EmptyState from '../components/EmptyState.svelte';
+  import Pager from '../components/Pager.svelte';
   import Modal from '../components/Modal.svelte';
   import Drawer from '../components/Drawer.svelte';
 
@@ -25,10 +26,15 @@
   let aliasName = $state('');
   let picker = $state('');
   let keyword = $state('');
+  $effect(() => { keyword; page = 1; });
 
   let filtered = $derived(
     keyword ? aliases.filter((item) => item.name.toLowerCase().includes(keyword.toLowerCase())) : aliases
   );
+
+  const PAGE_SIZE = 10;
+  let page = $state(1);
+  let paged = $derived(filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE));
 
   async function run(task) {
     if (busy) return;
@@ -147,7 +153,7 @@
       <table class="data-table">
         <thead><tr><th>别名</th><th>状态</th><th>当前修订</th></tr></thead>
         <tbody>
-          {#each filtered as item (item.id)}
+          {#each paged as item (item.id)}
             <tr class="clickable" class:selected={alias?.id === item.id} onclick={() => open(item)}>
               <td class="strong-cell">{item.name}</td>
               <td><span class="status-link" class:success={item.published} class:danger={!item.published}>{item.published ? '已发布' : '未发布'}</span></td>
@@ -159,6 +165,8 @@
         </tbody>
       </table>
     </div>
+      <Pager page={page} pageSize={PAGE_SIZE} total={filtered.length}
+        hasMore={page * PAGE_SIZE < filtered.length} onChange={(p) => (page = p)} />
   </div>
 </div>
 

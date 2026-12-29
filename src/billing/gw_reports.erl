@@ -157,6 +157,9 @@ report(overview, _) ->
     ];
 report(requests, Q) ->
     [calls(), page("calls", "started_at DESC,request_id DESC", Q)];
+%% 请求总数：与列表共用同一套过滤条件，供分页懒查总数使用。
+report(request_count, _) ->
+    [calls(), " SELECT count(*) AS count FROM calls"];
 %% 趋势图：按小时或按日分桶，返回请求数、成功数、Token 与首字 P95，供概览图表使用。
 report(trend, Q) ->
     Expr =
@@ -181,22 +184,7 @@ report(trend, Q) ->
         "   FROM calls GROUP BY 1 ORDER BY 1"
     ];
 report(cost_summary, Q) ->
-    {Dimension, Label} =
-        case maps:get(<<"group_by">>, Q, <<"channel">>) of
-            <<"channel">> ->
-                {"channel_id", "channel_name"};
-            <<"user">> ->
-                {"owner_id", "owner_id"};
-            <<"key">> ->
-                {"key_id", "project"};
-            <<"alias">> ->
-                {"alias_id", "alias_name"};
-            <<"date">> ->
-                {"(started_at AT TIME ZONE 'Asia/Shanghai')::date",
-                    "(started_at AT TIME ZONE 'Asia/Shanghai')::date"};
-            _ ->
-                invalid()
-        end,
+    {Dimension, Label} = cost_dimension(Q),
     [
         ", totals AS (SELECT ",
         Dimension,
@@ -206,6 +194,18 @@ report(cost_summary, Q) ->
         money(),
         " FROM facts GROUP BY 1,2,currency)",
         page("totals", "group_id,currency", Q)
+    ];
+report(cost_count, Q) ->
+    {Dimension, Label} = cost_dimension(Q),
+    [
+        ", totals AS (SELECT ",
+        Dimension,
+        " AS group_id,",
+        Label,
+        " AS label,",
+        money(),
+        " FROM facts GROUP BY 1,2,currency)",
+        " SELECT count(*) AS count FROM totals"
     ].
 
 %% @doc
@@ -240,3 +240,24 @@ number(B, Max) when is_binary(B), byte_size(B) =< 7 ->
     end;
 number(_, _) ->
     invalid().
+
+%% @doc
+%% 按 group_by 参数返回费用分组的维度列表达式与显示名列表达式，
+%% 非法取值直接判定为无效请求。
+%% @end
+cost_dimension(Q) ->
+    case maps:get(<<"group_by">>, Q, <<"channel">>) of
+        <<"channel">> ->
+            {"channel_id", "channel_name"};
+        <<"user">> ->
+            {"owner_id", "owner_id"};
+        <<"key">> ->
+            {"key_id", "project"};
+        <<"alias">> ->
+            {"alias_id", "alias_name"};
+        <<"date">> ->
+            {"(started_at AT TIME ZONE 'Asia/Shanghai')::date",
+                "(started_at AT TIME ZONE 'Asia/Shanghai')::date"};
+        _ ->
+            invalid()
+    end.

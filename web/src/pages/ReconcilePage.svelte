@@ -6,6 +6,7 @@
   import PageToolbar from '../components/PageToolbar.svelte';
   import QueryBar from '../components/QueryBar.svelte';
   import EmptyState from '../components/EmptyState.svelte';
+  import Pager from '../components/Pager.svelte';
 
   // 账单对账：按上游账单确认采购金额，系统据此释放或调整预算预留。
   let { canWrite = false, models = [] } = $props();
@@ -17,11 +18,18 @@
   let feedback = $state('');
   let forms = $state({});
   let keyword = $state('');
+  $effect(() => { keyword; page = 1; });
   let tab = $state('reviews');
 
   let filtered = $derived(
     keyword ? reviews.filter((item) => item.request_id === keyword.trim()) : reviews
   );
+
+  const PAGE_SIZE = 10;
+  let page = $state(1);
+  let costPage = $state(1);
+  let paged = $derived(filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE));
+  let pagedCosts = $derived(costs.slice((costPage - 1) * PAGE_SIZE, costPage * PAGE_SIZE));
 
   async function run(task) {
     if (busy) return;
@@ -98,7 +106,7 @@
         <table class="data-table">
           <thead><tr><th>请求</th><th>尝试</th><th>渠道模型</th><th>状态</th><th>原金额</th><th>确认金额</th><th>凭据</th></tr></thead>
           <tbody>
-            {#each filtered as item (item.request_id + '/' + item.seq)}
+            {#each paged as item (item.request_id + '/' + item.seq)}
               <tr>
                 <td>{item.request_id}</td>
                 <td>{item.seq}</td>
@@ -132,11 +140,13 @@
             {/each}
           </tbody>
         </table>
+        <Pager page={page} pageSize={PAGE_SIZE} total={filtered.length}
+          hasMore={page * PAGE_SIZE < filtered.length} onChange={(p) => (page = p)} />
       {:else}
         <table class="data-table">
           <thead><tr><th>请求</th><th>尝试</th><th>类型</th><th>金额</th><th>状态</th><th>Token</th><th>开始时间</th></tr></thead>
           <tbody>
-            {#each costs as cost (cost.request_id + '/' + cost.seq + '/' + cost.kind)}
+            {#each pagedCosts as cost (cost.request_id + '/' + cost.seq + '/' + cost.kind)}
               <tr>
                 <td>{cost.request_id}</td>
                 <td>{cost.seq}</td>
@@ -151,6 +161,8 @@
             {/each}
           </tbody>
         </table>
+        <Pager page={costPage} pageSize={PAGE_SIZE} total={costs.length}
+          hasMore={costPage * PAGE_SIZE < costs.length} onChange={(p) => (costPage = p)} />
       {/if}
     </div>
   </div>

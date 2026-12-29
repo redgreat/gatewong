@@ -27,6 +27,7 @@
   let tab = $state('costs');
   let page = $state(1);
   let rows = $state(null);
+  let total = $state(null);
   let overview = $state(null);
   let detail = $state(null);
   let detailOpen = $state(false);
@@ -35,6 +36,7 @@
   let activeGroup = $state('channel');
   let query = $state('');
 
+  // 首次加载不查总数；用户翻到第二页起才补查，避免每次都付 count 的代价。
   async function load(next = 1, view = tab) {
     if (busy) return;
     busy = true;
@@ -50,22 +52,32 @@
       const path = view === 'requests'
         ? 'requests?'
         : 'costs/summary?group_by=' + encodeURIComponent(group) + '&';
-      const [summary, result] = await Promise.all([
-        get('overview?' + q),
-        get(path + q + '&page_size=' + size + '&page=' + next)
-      ]);
-      overview = summary;
+      const countPath = view === 'requests'
+        ? 'requests/count?'
+        : 'costs/count?group_by=' + encodeURIComponent(group) + '&';
+      const result = await get(path + q + '&page_size=' + size + '&page=' + next);
       rows = result;
       tab = view;
       page = next;
       activeGroup = group;
       query = q.toString();
+      if (next > 1 && total === null) {
+        const counted = await get(countPath + q);
+        total = counted?.count ?? null;
+      }
+      if (total !== null && next * size >= total) total = Math.max(total, next * size);
     } catch (e) {
       error = e.message;
       rows = null;
     } finally {
       busy = false;
     }
+  }
+
+  // 换筛选条件时总数失效，重新懒查。
+  function reload() {
+    total = null;
+    return load(1);
   }
 
   async function inspect(requestId) {
@@ -111,7 +123,7 @@
 <div class="page-fill">
   <PageToolbar title="调用日志" subtitle="按请求查看尝试明细，按维度汇总采购成本。">
     {#snippet filters()}
-      <QueryBar loading={busy} onSearch={() => load(1)} onReset={() => { date = today; to = ''; alias = ''; status = ''; id = ''; void load(1); }}>
+      <QueryBar loading={busy} onSearch={reload} onReset={() => { date = today; to = ''; alias = ''; status = ''; id = ''; total = null; void load(1); }}>
         <label>起始日<input type="date" bind:value={date} /></label>
         <label>结束日<input type="date" min={date} bind:value={to} /></label>
         <label>模型别名
@@ -133,10 +145,10 @@
 
   <div class="panel">
     <div class="tabs">
-      <button class:active={tab === 'costs'} onclick={() => load(1, 'costs')}>费用统计</button>
-      <button class:active={tab === 'requests'} onclick={() => load(1, 'requests')}>调用日志</button>
+      <button class:active={tab === 'costs'} onclick={() => { total = null; void load(1, 'costs'); }}>费用统计</button>
+      <button class:active={tab === 'requests'} onclick={() => { total = null; void load(1, 'requests'); }}>调用日志</button>
       {#if tab === 'costs'}
-        <select aria-label="费用分组" bind:value={group} onchange={() => load(1)}>
+        <select aria-label="费用分组" bind:value={group} onchange={() => { total = null; void load(1); }}>
           {#each Object.entries(groups) as [value, name]}<option {value}>按{name}</option>{/each}
         </select>
         <button class="ghost" disabled={!rows?.total} onclick={download}><Download size={15} /> 脱敏导出</button>
@@ -191,9 +203,7 @@
           </table>
         {/if}
       </div>
-      <div class="page-pad">
-        <Pager page={page} pageSize={size} total={rows.total} onChange={(p) => load(p)} />
-      </div>
+      <Pager page={page} pageSize={size} {total} hasMore={rows.items.length === size} onChange={(p) => load(p)} />
     {:else if !busy}
       <div class="page-pad"><EmptyState text="没有符合条件的记录" /></div>
     {/if}

@@ -6,6 +6,7 @@
   import PageToolbar from '../components/PageToolbar.svelte';
   import QueryBar from '../components/QueryBar.svelte';
   import EmptyState from '../components/EmptyState.svelte';
+  import Pager from '../components/Pager.svelte';
   import Modal from '../components/Modal.svelte';
   import KeyLimits from '../components/KeyLimits.svelte';
 
@@ -25,6 +26,7 @@
 
   let published = $derived(aliases.filter((item) => item.published));
   let keyword = $state('');
+  $effect(() => { keyword; page = 1; });
   let statusFilter = $state('');
 
   let filtered = $derived(
@@ -35,6 +37,10 @@
       return true;
     })
   );
+
+  const PAGE_SIZE = 10;
+  let page = $state(1);
+  let paged = $derived(filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE));
 
   async function run(task) {
     if (busy) return;
@@ -146,7 +152,7 @@
           <tr><th>项目</th><th>前缀</th><th>状态</th><th>所有者</th><th>授权别名</th><th>到期时间</th><th>操作</th></tr>
         </thead>
         <tbody>
-          {#each filtered as item (item.id)}
+          {#each paged as item (item.id)}
             {@const st = statusOf(item)}
             <tr>
               <td class="strong-cell">{item.project}</td>
@@ -178,6 +184,8 @@
         </tbody>
       </table>
     </div>
+      <Pager page={page} pageSize={PAGE_SIZE} total={filtered.length}
+        hasMore={page * PAGE_SIZE < filtered.length} onChange={(p) => (page = p)} />
   </div>
 </div>
 
