@@ -7,6 +7,7 @@
   import QueryBar from '../components/QueryBar.svelte';
   import EmptyState from '../components/EmptyState.svelte';
   import Modal from '../components/Modal.svelte';
+  import Drawer from '../components/Drawer.svelte';
 
   // 模型与路由：维护别名草稿线路，模拟选路后发布；支持回滚到历史修订。
   let { canWrite = false, onCatalogChange = () => {} } = $props();
@@ -161,14 +162,15 @@
   </div>
 </div>
 
-{#if alias}
-  <div class="page-fill">
-    <PageToolbar title={alias.name + ' 的草稿线路'} subtitle="可用状态来自一次模拟选路，不会发出真实请求。" />
-    <div class="panel">
-      <div class="page-pad">
+<Drawer open={!!alias} title={(alias?.name ?? '') + ' 的路由'} onClose={() => (alias = null)}>
+  {#if alias}
+    <div class="drawer-body">
+      <div class="publish">
+        <h3>草稿线路</h3>
+        <p class="record-count">可用状态来自一次模拟选路，不会发出真实请求。</p>
         <div class="table-scroll">
           <table class="data-table">
-            <thead><tr><th>候选线路</th><th>可用状态</th><th>优先级</th><th>权重</th><th></th></tr></thead>
+            <thead><tr><th>候选线路</th><th>状态</th><th>优先级</th><th>权重</th><th></th></tr></thead>
             <tbody>
               {#each routes as route, index (route.channel_model_id)}
                 {@const st = eligibleLabel(route)}
@@ -202,7 +204,6 @@
             </select>
             <button class="ghost" onclick={addRoute} disabled={!picker}><Plus size={15} /> 添加线路</button>
           </div>
-
           <div class="actions-row">
             <button onclick={saveRoutes} disabled={busy}>保存草稿</button>
             <button onclick={() => action('publish')} disabled={busy}><Rocket size={15} /> 发布已保存草稿</button>
@@ -212,49 +213,48 @@
           </div>
         {/if}
       </div>
-    </div>
-  </div>
 
-  {#if revisions.length}
-    <div class="page-fill">
-      <PageToolbar title="发布修订" subtitle="回滚会用历史线路生成新修订，草稿保持不变。" />
-      <div class="panel">
-        <div class="table-scroll">
-          <table class="data-table">
-            <thead><tr><th>修订</th><th>线路</th><th>发布时间</th><th></th></tr></thead>
-            <tbody>
-              {#each revisions as revision (revision.revision)}
-                <tr>
-                  <td class="strong-cell">
-                    {revision.revision}
-                    {#if revision.revision === alias.current_revision}<span class="pill">当前</span>{/if}
-                  </td>
-                  <td class="wrap-cell">
-                    {revision.candidates.map((item) => item.upstream_model).join('、')}
-                    {#if revision.source_revision}<span class="cell-sub">回滚自修订 {revision.source_revision}</span>{/if}
-                  </td>
-                  <td>{dateTime(revision.published_at)}</td>
-                  <td>
-                    {#if canWrite && revision.revision !== alias.current_revision}
-                      <button
-                        class="ghost small"
-                        onclick={() => {
-                          if (confirm('将修订 ' + revision.revision + ' 中当前可用的线路发布为新修订？')) {
-                            void action('rollback', { revision: revision.revision });
-                          }
-                        }}
-                      ><RotateCcw size={14} /> 回滚</button>
-                    {/if}
-                  </td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
+      {#if revisions.length}
+        <div class="publish">
+          <h3>发布修订</h3>
+          <p class="record-count">回滚会用历史线路生成新修订，草稿保持不变。</p>
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead><tr><th>修订</th><th>线路</th><th>发布时间</th><th></th></tr></thead>
+              <tbody>
+                {#each revisions as revision (revision.revision)}
+                  <tr>
+                    <td class="strong-cell">
+                      {revision.revision}
+                      {#if revision.revision === alias.current_revision}<span class="pill">当前</span>{/if}
+                    </td>
+                    <td class="wrap-cell">
+                      {revision.candidates.map((item) => item.upstream_model).join('、')}
+                      {#if revision.source_revision}<span class="cell-sub">回滚自修订 {revision.source_revision}</span>{/if}
+                    </td>
+                    <td>{dateTime(revision.published_at)}</td>
+                    <td>
+                      {#if canWrite && revision.revision !== alias.current_revision}
+                        <button
+                          class="ghost small"
+                          onclick={() => {
+                            if (confirm('将修订 ' + revision.revision + ' 中当前可用的线路发布为新修订？')) {
+                              void action('rollback', { revision: revision.revision });
+                            }
+                          }}
+                        ><RotateCcw size={14} /> 回滚</button>
+                      {/if}
+                    </td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
         </div>
-      </div>
+      {/if}
     </div>
   {/if}
-{/if}
+</Drawer>
 
 <Modal open={creating} title="新增别名" onClose={() => (creating = false)}>
   <div class="form-body">

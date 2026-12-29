@@ -16,6 +16,7 @@
   let state = $state('failed');
   let busy = $state(false);
   let error = $state('');
+  let tab = $state('reports');
 
   async function refresh(filter = state) {
     if (busy) return;
@@ -50,85 +51,86 @@
     {#snippet right()}
       <button class="ghost" onclick={() => refresh()} disabled={busy}><RefreshCw size={15} /> 刷新</button>
     {/snippet}
+    {#snippet filters()}
+      <div class="tabs">
+        <button class:active={tab === 'reports'} onclick={() => (tab = 'reports')}>日报</button>
+        <button class:active={tab === 'jobs'} onclick={() => (tab = 'jobs')}>后台任务</button>
+      </div>
+      {#if tab === 'jobs'}
+        <select aria-label="任务状态" value={state} disabled={busy} onchange={(e) => refresh(e.currentTarget.value)}>
+          <option value="">所有状态</option>
+          {#each Object.entries(states) as [key, name]}<option value={key}>{name}</option>{/each}
+        </select>
+      {/if}
+    {/snippet}
   </PageToolbar>
 
   {#if error}<div class="panel"><div class="page-pad"><EmptyState kind="error" text={error} /></div></div>{/if}
 
   <div class="panel">
     <div class="table-scroll" class:table-busy={busy}>
-      <table class="data-table">
-        <thead>
-          <tr><th>日期</th><th>请求 / 尝试</th><th>成功率</th><th>首字 P95</th><th>Token</th><th>已确认 / 待核对</th><th>生成时间</th></tr>
-        </thead>
-        <tbody>
-          {#each reports as { summary: s, report_day, job_state, generated_at } (report_day)}
-            <tr>
-              <td class="strong-cell">
-                {report_day}
-                {#if job_state !== 'done'}<span class="cell-sub">更新{states[job_state]}，显示上次结果</span>{/if}
-              </td>
-              <td>{s.request_count} / {s.attempt_count}</td>
-              <td>{percent(s.success_rate)}</td>
-              <td>{s.first_content_p95_ms == null ? '—' : s.first_content_p95_ms + ' ms'}</td>
-              <td>{tokens(s.total_tokens)}</td>
-              <td class="wrap-cell">
-                {#each s.costs as c}
-                  <div>{c.currency ?? '未知币种'} {money(c.confirmed_amount)} / {money(c.pending_amount)} · 未知 {c.unknown_count} 笔</div>
-                {:else}—{/each}
-              </td>
-              <td>{dateTime(generated_at)}</td>
-            </tr>
-          {:else}
-            <tr class="empty-row"><td colspan="7">{busy ? '读取中…' : '暂无日报'}</td></tr>
-          {/each}
-        </tbody>
-      </table>
-    </div>
-  </div>
-</div>
-
-<div class="page-fill">
-  <PageToolbar title="后台任务" subtitle="每 20 秒安排一次；探测、日报与修复任务串行执行。">
-    {#snippet right()}
-      <select aria-label="任务状态" value={state} disabled={busy} onchange={(e) => refresh(e.currentTarget.value)}>
-        <option value="">所有状态</option>
-        {#each Object.entries(states) as [key, name]}<option value={key}>{name}</option>{/each}
-      </select>
-    {/snippet}
-  </PageToolbar>
-  <div class="panel">
-
-    <div class="table-scroll">
-      <table class="data-table">
-        <thead>
-          <tr><th>任务</th><th>状态</th><th>尝试次数</th><th>计划时间</th><th>租约到期</th><th>结束时间</th><th>最近错误</th></tr>
-        </thead>
-        <tbody>
-          {#each jobs as job (job.job_key)}
-            <tr>
-              <td>{jobLabel(job)}</td>
-              <td>
-                <span class="status-link" class:success={job.state === 'done'} class:danger={job.state === 'failed'}>
-                  {states[job.state] ?? job.state}
-                </span>
-              </td>
-              <td>{job.attempts}</td>
-              <td>{dateTime(job.run_at)}</td>
-              <td>{dateTime(job.lease_until)}</td>
-              <td>{dateTime(job.finished_at)}</td>
-              <td class="wrap-cell">{job.last_error ?? '—'}</td>
-            </tr>
-          {:else}
-            <tr class="empty-row"><td colspan="7">{busy ? '读取中…' : '没有符合条件的任务'}</td></tr>
-          {/each}
-        </tbody>
-      </table>
+      {#if tab === 'reports'}
+        <table class="data-table">
+          <thead>
+            <tr><th>日期</th><th>请求 / 尝试</th><th>成功率</th><th>首字 P95</th><th>Token</th><th>已确认 / 待核对</th><th>生成时间</th></tr>
+          </thead>
+          <tbody>
+            {#each reports as { summary: s, report_day, job_state, generated_at } (report_day)}
+              <tr>
+                <td class="strong-cell">
+                  {report_day}
+                  {#if job_state !== 'done'}<span class="cell-sub">更新{states[job_state]}，显示上次结果</span>{/if}
+                </td>
+                <td>{s.request_count} / {s.attempt_count}</td>
+                <td>{percent(s.success_rate)}</td>
+                <td>{s.first_content_p95_ms == null ? '—' : s.first_content_p95_ms + ' ms'}</td>
+                <td>{tokens(s.total_tokens)}</td>
+                <td class="wrap-cell">
+                  {#each s.costs as c}
+                    <div>{c.currency ?? '未知币种'} {money(c.confirmed_amount)} / {money(c.pending_amount)} · 未知 {c.unknown_count} 笔</div>
+                  {:else}—{/each}
+                </td>
+                <td>{dateTime(generated_at)}</td>
+              </tr>
+            {:else}
+              <tr class="empty-row"><td colspan="7">{busy ? '读取中…' : '暂无日报'}</td></tr>
+            {/each}
+          </tbody>
+        </table>
+      {:else}
+        <table class="data-table">
+          <thead>
+            <tr><th>任务</th><th>状态</th><th>尝试次数</th><th>计划时间</th><th>租约到期</th><th>结束时间</th><th>最近错误</th></tr>
+          </thead>
+          <tbody>
+            {#each jobs as job (job.job_key)}
+              <tr>
+                <td>{jobLabel(job)}</td>
+                <td>
+                  <span class="status-link" class:success={job.state === 'done'} class:danger={job.state === 'failed'}>
+                    {states[job.state] ?? job.state}
+                  </span>
+                </td>
+                <td>{job.attempts}</td>
+                <td>{dateTime(job.run_at)}</td>
+                <td>{dateTime(job.lease_until)}</td>
+                <td>{dateTime(job.finished_at)}</td>
+                <td class="wrap-cell">{job.last_error ?? '—'}</td>
+              </tr>
+            {:else}
+              <tr class="empty-row"><td colspan="7">{busy ? '读取中…' : '没有符合条件的任务'}</td></tr>
+            {/each}
+          </tbody>
+        </table>
+      {/if}
     </div>
   </div>
 </div>
 
 <style>
   .page-pad { padding: 16px 24px; }
+  .tabs { display: flex; align-items: center; gap: 8px; }
+  .tabs button.active { color: var(--primary); border-color: var(--primary); background: var(--primary-soft); }
   .strong-cell { font-weight: 650; color: var(--text); }
   .wrap-cell { white-space: normal; }
 </style>

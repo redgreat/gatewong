@@ -102,7 +102,8 @@ child_spec() ->
             {"/api/admin/aliases/:id/disable", gw_catalog_http, #{<<"POST">> => disable_alias}},
             {"/api/admin/aliases/:id/revisions", gw_catalog_http, #{<<"GET">> => revisions}},
             {"/admin", cowboy_static, {priv_file, gatewong, "static/index.html"}},
-            {"/admin/assets/[...]", cowboy_static, {priv_dir, gatewong, "static/assets"}}
+            %% 图标等根级静态文件与打包资源一并由 static 目录托管。
+            {"/admin/[...]", cowboy_static, {priv_dir, gatewong, "static"}}
         ]}
     ]),
     IP = application:get_env(gatewong, http_ip, {127, 0, 0, 1}),

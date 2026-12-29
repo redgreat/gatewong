@@ -7,6 +7,7 @@
   import QueryBar from '../components/QueryBar.svelte';
   import EmptyState from '../components/EmptyState.svelte';
   import Modal from '../components/Modal.svelte';
+  import Drawer from '../components/Drawer.svelte';
 
   // 渠道管理：先建供应商，再建渠道；探测通过后启用，然后添加上游模型。
   const protocols = {
@@ -227,47 +228,49 @@
   </div>
 </div>
 
-{#if channel}
-  <div class="page-body">
-    <PageCard eyebrow={protocols[channel.protocol] ?? channel.protocol} title={channel.name} description={channel.base_url}>
-      {#snippet actions()}
+<Drawer open={!!channel} title={channel?.name ?? '渠道'} onClose={() => (channel = null)}>
+  {#if channel}
+    <div class="drawer-body">
+      <div class="detail-head">
         <span class="status-link" class:success={channel.status === 'active'} class:danger={channel.status === 'disabled'}>
           {states[channel.status] ?? channel.status}
         </span>
-      {/snippet}
+        <span class="record-count">{protocols[channel.protocol] ?? channel.protocol}</span>
+      </div>
+      <p class="record-count">{channel.base_url}</p>
+      <p class="record-count">
+        配置版本 {channel.config_version} · 已验证版本 {channel.verified_version ?? '未验证'} · 上次探测 {dateTime(channel.tested_at)}
+      </p>
 
-      <div class="page-pad">
-        {#if canWrite}
-          <div class="actions-row">
-            <button onclick={() => action('test')} disabled={busy}><Plug size={15} /> 探测连通性</button>
-            <button
-              disabled={busy || channel.config_version !== channel.verified_version || channel.status === 'active'}
-              onclick={() => action('activate')}
-            ><Power size={15} /> 启用</button>
-            {#if channel.status !== 'disabled'}
-              <button class="ghost" onclick={() => action('references')} disabled={busy}><ShieldAlert size={15} /> 检查停用影响</button>
-            {/if}
-            {#if channel.status === 'pending' && !channel.ever_activated}
-              <button class="ghost danger-text" onclick={() => action('delete')} disabled={busy}><Trash2 size={15} /> 删除</button>
-            {/if}
-          </div>
-          {#if references}
-            <p class="record-count">
-              {references.length ? '当前发布引用：' + references.map((r) => r.name).join('、') : '当前没有发布引用'}
-            </p>
-            {#if channel.status !== 'disabled'}
-              <div class="actions-row">
-                <button class="danger-btn" onclick={() => action('disable')} disabled={busy}>确认停用</button>
-              </div>
-            {/if}
+      {#if canWrite}
+        <div class="actions-row">
+          <button onclick={() => action('test')} disabled={busy}><Plug size={15} /> 探测连通性</button>
+          <button
+            disabled={busy || channel.config_version !== channel.verified_version || channel.status === 'active'}
+            onclick={() => action('activate')}
+          ><Power size={15} /> 启用</button>
+          {#if channel.status !== 'disabled'}
+            <button class="ghost" onclick={() => action('references')} disabled={busy}><ShieldAlert size={15} /> 检查停用影响</button>
+          {/if}
+          {#if channel.status === 'pending' && !channel.ever_activated}
+            <button class="ghost danger-text" onclick={() => action('delete')} disabled={busy}><Trash2 size={15} /> 删除</button>
+          {/if}
+        </div>
+        {#if references}
+          <p class="record-count">
+            {references.length ? '当前发布引用：' + references.map((r) => r.name).join('、') : '当前没有发布引用'}
+          </p>
+          {#if channel.status !== 'disabled'}
+            <div class="actions-row">
+              <button class="danger-btn" onclick={() => action('disable')} disabled={busy}>确认停用</button>
+            </div>
           {/if}
         {/if}
+      {/if}
 
-        <p class="record-count">
-          配置版本 {channel.config_version} · 已验证版本 {channel.verified_version ?? '未验证'} · 上次探测 {dateTime(channel.tested_at)}
-        </p>
-
-        {#if canWrite && editForm}
+      {#if canWrite && editForm}
+        <div class="publish">
+          <h3>渠道配置</h3>
           <div class="form-grid">
             <label>协议
               <select bind:value={editForm.protocol}>
@@ -287,31 +290,28 @@
           <div class="actions-row">
             <button onclick={saveChannel} disabled={busy}>保存渠道</button>
           </div>
-        {/if}
-      </div>
-    </PageCard>
-  </div>
+        </div>
+      {/if}
 
-  <div class="page-body">
-    <PageCard eyebrow="Models" title="上游模型" description="渠道内模型名唯一；上界用于硬预算预估。">
-      <div class="table-scroll">
-        <table class="data-table">
-          <thead><tr><th>上游模型</th><th>输入上界</th><th>输出上界</th></tr></thead>
-          <tbody>
-            {#each channelModels as model (model.id)}
-              <tr>
-                <td class="strong-cell">{model.upstream_model}</td>
-                <td>{model.capabilities?.input_token_bound ?? '—'}</td>
-                <td>{model.capabilities?.output_token_bound ?? '—'}</td>
-              </tr>
-            {:else}
-              <tr class="empty-row"><td colspan="3">暂无模型</td></tr>
-            {/each}
-          </tbody>
-        </table>
-      </div>
-      {#if canWrite}
-        <div class="page-pad">
+      <div class="publish">
+        <h3>上游模型</h3>
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead><tr><th>上游模型</th><th>输入上界</th><th>输出上界</th></tr></thead>
+            <tbody>
+              {#each channelModels as model (model.id)}
+                <tr>
+                  <td class="strong-cell">{model.upstream_model}</td>
+                  <td>{model.capabilities?.input_token_bound ?? '—'}</td>
+                  <td>{model.capabilities?.output_token_bound ?? '—'}</td>
+                </tr>
+              {:else}
+                <tr class="empty-row"><td colspan="3">暂无模型</td></tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+        {#if canWrite}
           <div class="form-grid">
             <label>上游模型名<input bind:value={modelForm.upstream_model} maxlength="200" /></label>
             <label>可信输入上界<input type="number" min="1" bind:value={modelForm.input_token_bound} /></label>
@@ -320,11 +320,11 @@
           <div class="actions-row">
             <button onclick={addModel} disabled={busy || !modelForm.upstream_model}>添加模型</button>
           </div>
-        </div>
-      {/if}
-    </PageCard>
-  </div>
-{/if}
+        {/if}
+      </div>
+    </div>
+  {/if}
+</Drawer>
 
 <Modal open={creating} title="新增渠道" wide onClose={() => (creating = false)}>
   <div class="form-body">

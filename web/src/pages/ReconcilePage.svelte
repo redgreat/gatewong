@@ -17,6 +17,7 @@
   let feedback = $state('');
   let forms = $state({});
   let keyword = $state('');
+  let tab = $state('reviews');
 
   let filtered = $derived(
     keyword ? reviews.filter((item) => item.request_id === keyword.trim()) : reviews
@@ -73,11 +74,15 @@
 </script>
 
 <div class="page-fill">
-  <PageToolbar title="采购账单核对" subtitle="断流或费用未知的尝试在此按上游账单确认，系统不会重发请求。">
+  <PageToolbar title="账单对账" subtitle="断流或费用未知的尝试在此按上游账单确认，系统不会重发请求。">
     {#snippet right()}
       <button class="ghost" onclick={load} disabled={busy}><RefreshCw size={15} /> 刷新</button>
     {/snippet}
     {#snippet filters()}
+      <div class="tabs">
+        <button class:active={tab === 'reviews'} onclick={() => (tab = 'reviews')}>待核对</button>
+        <button class:active={tab === 'costs'} onclick={() => (tab = 'costs')}>费用明细</button>
+      </div>
       <QueryBar loading={busy} onSearch={load} onReset={() => { keyword = ''; void load(); }}>
         <label>请求 ID<input bind:value={keyword} placeholder="精确筛选" /></label>
       </QueryBar>
@@ -89,75 +94,72 @@
 
   <div class="panel">
     <div class="table-scroll" class:table-busy={busy}>
-      <table class="data-table">
-        <thead><tr><th>请求</th><th>尝试</th><th>渠道模型</th><th>状态</th><th>原金额</th><th>确认金额</th><th>凭据</th></tr></thead>
-        <tbody>
-          {#each filtered as item (item.request_id + '/' + item.seq)}
-            <tr>
-              <td><button class="link-button" onclick={() => (forms = { ...forms, open: item.request_id })}>{item.request_id}</button></td>
-              <td>{item.seq}</td>
-              <td>{modelName(item.channel_model_id)}</td>
-              <td>
-                <span class="status-link" class:success={item.confirmed_amount !== null} class:danger={item.confirmed_amount === null}>
-                  {item.confirmed_amount !== null ? '已核对' : '待核对'}
-                </span>
-              </td>
-              <td>{money(item.original_amount, item.currency)}</td>
-              <td>{money(item.confirmed_amount, item.confirmed_currency ?? item.currency)}</td>
-              <td>{item.evidence ?? '—'}</td>
-            </tr>
-            {#if item.confirmed_amount === null && canWrite}
-              <tr class="form-row">
-                <td colspan="7">
-                  <div class="reconcile-form">
-                    <label>币种<input value={item.currency ?? ''} readonly={!!item.currency} pattern="[A-Z]{3}"
-                      oninput={(e) => field(item, 'currency', e.currentTarget.value)} /></label>
-                    <label>账单金额<input inputmode="decimal" placeholder="0.00000000"
-                      oninput={(e) => field(item, 'amount', e.currentTarget.value)} /></label>
-                    <label>上游账单编号<input maxlength="100" placeholder="statement-123"
-                      oninput={(e) => field(item, 'evidence', e.currentTarget.value)} /></label>
-                    <button onclick={() => reconcile(item)} disabled={busy}><CheckCircle2 size={15} /> 确认并修复预算</button>
-                  </div>
+      {#if tab === 'reviews'}
+        <table class="data-table">
+          <thead><tr><th>请求</th><th>尝试</th><th>渠道模型</th><th>状态</th><th>原金额</th><th>确认金额</th><th>凭据</th></tr></thead>
+          <tbody>
+            {#each filtered as item (item.request_id + '/' + item.seq)}
+              <tr>
+                <td>{item.request_id}</td>
+                <td>{item.seq}</td>
+                <td>{modelName(item.channel_model_id)}</td>
+                <td>
+                  <span class="status-link" class:success={item.confirmed_amount !== null} class:danger={item.confirmed_amount === null}>
+                    {item.confirmed_amount !== null ? '已核对' : '待核对'}
+                  </span>
                 </td>
+                <td>{money(item.original_amount, item.currency)}</td>
+                <td>{money(item.confirmed_amount, item.confirmed_currency ?? item.currency)}</td>
+                <td>{item.evidence ?? '—'}</td>
               </tr>
-            {/if}
-          {:else}
-            <tr class="empty-row"><td colspan="7">暂无核对记录</td></tr>
-          {/each}
-        </tbody>
-      </table>
-    </div>
-  </div>
-</div>
-
-<div class="page-fill">
-  <PageToolbar title="最近费用明细" subtitle="采购与参考费用分列，各币种独立统计。" />
-  <div class="panel">
-    <div class="table-scroll">
-      <table class="data-table">
-        <thead><tr><th>请求</th><th>尝试</th><th>类型</th><th>金额</th><th>状态</th><th>Token</th><th>开始时间</th></tr></thead>
-        <tbody>
-          {#each costs as cost (cost.request_id + '/' + cost.seq + '/' + cost.kind)}
-            <tr>
-              <td>{cost.request_id}</td>
-              <td>{cost.seq}</td>
-              <td><span class="pill">{cost.kind === 'purchase' ? '采购' : '参考'}</span></td>
-              <td>{money(cost.confirmed_amount ?? cost.amount, cost.confirmed_currency ?? cost.currency)}</td>
-              <td>{cost.confirmed_amount != null ? '已核对' : cost.status}</td>
-              <td>{tokens(cost.usage?.total_tokens)}</td>
-              <td>{dateTime(cost.started_at)}</td>
-            </tr>
-          {:else}
-            <tr class="empty-row"><td colspan="7">暂无费用记录</td></tr>
-          {/each}
-        </tbody>
-      </table>
+              {#if item.confirmed_amount === null && canWrite}
+                <tr class="form-row">
+                  <td colspan="7">
+                    <div class="reconcile-form">
+                      <label>币种<input value={item.currency ?? ''} readonly={!!item.currency} pattern="[A-Z]{3}"
+                        oninput={(e) => field(item, 'currency', e.currentTarget.value)} /></label>
+                      <label>账单金额<input inputmode="decimal" placeholder="0.00000000"
+                        oninput={(e) => field(item, 'amount', e.currentTarget.value)} /></label>
+                      <label>上游账单编号<input maxlength="100" placeholder="statement-123"
+                        oninput={(e) => field(item, 'evidence', e.currentTarget.value)} /></label>
+                      <button onclick={() => reconcile(item)} disabled={busy}><CheckCircle2 size={15} /> 确认并修复预算</button>
+                    </div>
+                  </td>
+                </tr>
+              {/if}
+            {:else}
+              <tr class="empty-row"><td colspan="7">{busy ? '读取中…' : '暂无核对记录'}</td></tr>
+            {/each}
+          </tbody>
+        </table>
+      {:else}
+        <table class="data-table">
+          <thead><tr><th>请求</th><th>尝试</th><th>类型</th><th>金额</th><th>状态</th><th>Token</th><th>开始时间</th></tr></thead>
+          <tbody>
+            {#each costs as cost (cost.request_id + '/' + cost.seq + '/' + cost.kind)}
+              <tr>
+                <td>{cost.request_id}</td>
+                <td>{cost.seq}</td>
+                <td><span class="pill">{cost.kind === 'purchase' ? '采购' : '参考'}</span></td>
+                <td>{money(cost.confirmed_amount ?? cost.amount, cost.confirmed_currency ?? cost.currency)}</td>
+                <td>{cost.confirmed_amount != null ? '已核对' : cost.status}</td>
+                <td>{tokens(cost.usage?.total_tokens)}</td>
+                <td>{dateTime(cost.started_at)}</td>
+              </tr>
+            {:else}
+              <tr class="empty-row"><td colspan="7">{busy ? '读取中…' : '暂无费用记录'}</td></tr>
+            {/each}
+          </tbody>
+        </table>
+      {/if}
     </div>
   </div>
 </div>
 
 <style>
   .page-pad { padding: 16px 24px; }
+  .tabs { display: flex; align-items: center; gap: 8px; }
+  .tabs button.active { color: var(--primary); border-color: var(--primary); background: var(--primary-soft); }
   .form-row td { background: var(--surface-subtle); padding: 0; }
   .reconcile-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; padding: 14px 18px; }
   .reconcile-form label { display: flex; flex-direction: column; gap: 6px; color: var(--text-secondary); font-size: 12px; }
