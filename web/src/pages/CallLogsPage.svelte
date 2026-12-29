@@ -121,8 +121,18 @@
 </script>
 
 <div class="page-fill">
-  <PageToolbar title="调用日志" subtitle="按请求查看尝试明细，按维度汇总采购成本。">
+  <PageToolbar title="调用日志">
     {#snippet filters()}
+      <div class="tabs">
+        <button class:active={tab === 'costs'} onclick={() => { total = null; void load(1, 'costs'); }}>费用统计</button>
+        <button class:active={tab === 'requests'} onclick={() => { total = null; void load(1, 'requests'); }}>调用日志</button>
+        {#if tab === 'costs'}
+          <select aria-label="费用分组" bind:value={group} onchange={() => { total = null; void load(1); }}>
+            {#each Object.entries(groups) as [value, name]}<option {value}>按{name}</option>{/each}
+          </select>
+          <button class="ghost" disabled={!rows?.total} onclick={download}><Download size={15} /> 脱敏导出</button>
+        {/if}
+      </div>
       <QueryBar loading={busy} onSearch={reload} onReset={() => { date = today; to = ''; alias = ''; status = ''; id = ''; total = null; void load(1); }}>
         <label>起始日<input type="date" bind:value={date} /></label>
         <label>结束日<input type="date" min={date} bind:value={to} /></label>
@@ -144,16 +154,6 @@
   </PageToolbar>
 
   <div class="panel">
-    <div class="tabs">
-      <button class:active={tab === 'costs'} onclick={() => { total = null; void load(1, 'costs'); }}>费用统计</button>
-      <button class:active={tab === 'requests'} onclick={() => { total = null; void load(1, 'requests'); }}>调用日志</button>
-      {#if tab === 'costs'}
-        <select aria-label="费用分组" bind:value={group} onchange={() => { total = null; void load(1); }}>
-          {#each Object.entries(groups) as [value, name]}<option {value}>按{name}</option>{/each}
-        </select>
-        <button class="ghost" disabled={!rows?.total} onclick={download}><Download size={15} /> 脱敏导出</button>
-      {/if}
-    </div>
 
     {#if error}
       <div class="page-pad"><EmptyState kind="error" text={error} /></div>
@@ -234,8 +234,6 @@
 </Drawer>
 
 <style>
-  .tabs { display: flex; align-items: center; gap: 10px; padding: 14px 24px; border-bottom: 1px solid var(--border-soft); }
-  .tabs button.active { color: var(--primary); border-color: var(--primary); }
   .page-pad { padding: 16px 24px; }
   .detail-body { display: flex; flex-direction: column; gap: 14px; padding: 16px 18px; max-height: 60vh; overflow-y: auto; }
   .attempt { padding: 14px; border: 1px solid var(--border-soft); border-radius: 10px; background: var(--surface-subtle); }

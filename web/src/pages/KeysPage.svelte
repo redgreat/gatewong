@@ -1,6 +1,6 @@
 <script>
   import { onMount } from 'svelte';
-  import { Plus, Pencil, RotateCw, Ban, X } from '@lucide/svelte';
+  import { Plus, Pencil, RotateCw, Ban, X, Inbox } from '@lucide/svelte';
   import { get, post, put } from '../api.js';
   import { dateTime } from '../api.js';
   import PageToolbar from '../components/PageToolbar.svelte';
@@ -123,7 +123,7 @@
 </script>
 
 <div class="page-fill">
-  <PageToolbar title="访问密钥" subtitle="密钥只在创建和轮换时显示一次，请立即保存。">
+  <PageToolbar title="访问密钥">
     {#snippet right()}
       {#if canWrite}
         <button onclick={() => { creating = true; error = ''; }}><Plus size={15} /> 新建密钥</button>
@@ -179,7 +179,7 @@
               </tr>
             {/if}
           {:else}
-            <tr class="empty-row"><td colspan="7">暂无访问密钥</td></tr>
+            <tr class="empty-row"><td colspan="7"><div class="table-empty"><Inbox size={26} /><span>暂无访问密钥</span></div></td></tr>
           {/each}
         </tbody>
       </table>

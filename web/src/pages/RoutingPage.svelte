@@ -1,6 +1,6 @@
 <script>
   import { onMount } from 'svelte';
-  import { Plus, Trash2, Rocket, RotateCcw, Power } from '@lucide/svelte';
+  import { Plus, Trash2, Rocket, RotateCcw, Power, Inbox } from '@lucide/svelte';
   import { get, post, put } from '../api.js';
   import { dateTime } from '../api.js';
   import PageToolbar from '../components/PageToolbar.svelte';
@@ -132,7 +132,7 @@
 </script>
 
 <div class="page-fill">
-  <PageToolbar title="模型与路由" subtitle="优先级从小到大依次尝试，同级按权重无放回抽取。">
+  <PageToolbar title="模型与路由">
     {#snippet right()}
       {#if canWrite}
         <button onclick={() => { creating = true; error = ''; }}><Plus size={15} /> 新增别名</button>
@@ -160,7 +160,7 @@
               <td>{item.current_revision ?? '—'}</td>
             </tr>
           {:else}
-            <tr class="empty-row"><td colspan="3">暂无别名</td></tr>
+            <tr class="empty-row"><td colspan="3"><div class="table-empty"><Inbox size={26} /><span>暂无别名</span></div></td></tr>
           {/each}
         </tbody>
       </table>
@@ -196,7 +196,7 @@
                   </td>
                 </tr>
               {:else}
-                <tr class="empty-row"><td colspan="5">暂无线路</td></tr>
+                <tr class="empty-row"><td colspan="5"><div class="table-empty"><Inbox size={26} /><span>暂无线路</span></div></td></tr>
               {/each}
             </tbody>
           </table>

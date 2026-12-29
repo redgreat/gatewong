@@ -1,5 +1,5 @@
 <script>
-  import { Activity, ChevronDown, LogOut, Moon, RefreshCw, Sun } from '@lucide/svelte';
+  import { ChevronDown, LogOut, Moon, RefreshCw, Sun } from '@lucide/svelte';
 
   let {
     account = null,
@@ -26,12 +26,7 @@
 </script>
 
 <header class="topbar">
-  <div class="topbar-search">
-    <span class="topbar-search-input muted">
-      <Activity size={16} />
-      <span>{status}</span>
-    </span>
-  </div>
+  <div class="topbar-spacer"></div>
 
   <div class="top-actions">
     <button class="icon-button" aria-label="切换主题" title="切换主题" onclick={toggleTheme}>
@@ -47,7 +42,6 @@
           <span class="avatar">{account.username?.slice(0, 1) ?? 'U'}</span>
           <span class="account-copy">
             <strong>{account.username}</strong>
-            <span>{account.role === 'admin' ? '管理员' : '只读'}</span>
           </span>
           <ChevronDown size={15} class={menuOpen ? 'rotated' : ''} />
         </button>

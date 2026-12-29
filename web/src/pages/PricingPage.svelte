@@ -1,6 +1,6 @@
 <script>
   import { onMount } from 'svelte';
-  import { Plus, Tags, Trash2 } from '@lucide/svelte';
+  import { Plus, Tags, Trash2, Inbox } from '@lucide/svelte';
   import { get, post, put } from '../api.js';
   import { dateTime } from '../api.js';
   import PageToolbar from '../components/PageToolbar.svelte';
@@ -126,7 +126,7 @@
 </script>
 
 <div class="page-fill">
-  <PageToolbar title="价格策略" subtitle="单价按每百万 Token 填写，每个日期组须连续覆盖 0 到 1440 分钟。">
+  <PageToolbar title="价格策略">
     {#snippet right()}
       {#if canWrite}
         <button onclick={() => { creating = true; error = ''; }}><Plus size={15} /> 新建策略</button>
@@ -160,7 +160,7 @@
               <td><button class="link-button" onclick={(e) => { e.stopPropagation(); void open(item); }}>查看</button></td>
             </tr>
           {:else}
-            <tr class="empty-row"><td colspan="4">{busy ? '读取中…' : '暂无价格策略'}</td></tr>
+            <tr class="empty-row"><td colspan="4"><div class="table-empty"><Inbox size={26} /><span>{busy ? '读取中…' : '暂无价格策略'}</span></div></td></tr>
           {/each}
         </tbody>
       </table>
@@ -192,7 +192,7 @@
           </div>
         </details>
       {:else}
-        <p class="record-count">还没有发布过版本</p>
+        <div class="table-empty"><Inbox size={26} /><span>还没有发布过版本</span></div>
       {/each}
 
       {#if canWrite}
@@ -237,7 +237,7 @@
             {/if}
           </div>
         {:else}
-          <p class="record-count">还没有对象绑定这个策略</p>
+          <div class="table-empty"><Inbox size={26} /><span>还没有对象绑定这个策略</span></div>
         {/each}
       </div>
 

@@ -1,6 +1,6 @@
 <script>
   import { onMount } from 'svelte';
-  import { RefreshCw } from '@lucide/svelte';
+  import { RefreshCw, Inbox } from '@lucide/svelte';
   import { get } from '../api.js';
   import { money, tokens, percent, dateTime } from '../api.js';
   import PageToolbar from '../components/PageToolbar.svelte';
@@ -53,7 +53,7 @@
 </script>
 
 <div class="page-fill">
-  <PageToolbar title="运营日报" subtitle="按上海自然日汇总，跨日结算与账单冲正会自动重算原请求日期。">
+  <PageToolbar title="运营日报">
     {#snippet right()}
       <button class="ghost" onclick={() => refresh()} disabled={busy}><RefreshCw size={15} /> 刷新</button>
     {/snippet}
@@ -99,7 +99,7 @@
                 <td>{dateTime(generated_at)}</td>
               </tr>
             {:else}
-              <tr class="empty-row"><td colspan="7">{busy ? '读取中…' : '暂无日报'}</td></tr>
+              <tr class="empty-row"><td colspan="7"><div class="table-empty"><Inbox size={26} /><span>{busy ? '读取中…' : '暂无日报'}</span></div></td></tr>
             {/each}
           </tbody>
         </table>
@@ -126,7 +126,7 @@
                 <td class="wrap-cell">{job.last_error ?? '—'}</td>
               </tr>
             {:else}
-              <tr class="empty-row"><td colspan="7">{busy ? '读取中…' : '没有符合条件的任务'}</td></tr>
+              <tr class="empty-row"><td colspan="7"><div class="table-empty"><Inbox size={26} /><span>{busy ? '读取中…' : '没有符合条件的任务'}</span></div></td></tr>
             {/each}
           </tbody>
         </table>
@@ -139,8 +139,6 @@
 
 <style>
   .page-pad { padding: 16px 24px; }
-  .tabs { display: flex; align-items: center; gap: 8px; }
-  .tabs button.active { color: var(--primary); border-color: var(--primary); background: var(--primary-soft); }
   .strong-cell { font-weight: 650; color: var(--text); }
   .wrap-cell { white-space: normal; }
 </style>

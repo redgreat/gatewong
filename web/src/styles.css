@@ -172,8 +172,8 @@ button:disabled { cursor: not-allowed; opacity: .45; }
 .menu-icon { display: inline-grid; place-items: center; width: 20px; flex: 0 0 auto; color: var(--text-muted); transition: color .15s ease; }
 .menu-text { white-space: nowrap; }
 
-.sidebar-footer { margin-top: auto; padding: 14px 12px; border-top: 1px solid var(--border-soft); }
-.sidebar-copyright { color: var(--text-muted); font-size: 11px; white-space: nowrap; }
+.sidebar-footer { margin-top: auto; padding: 14px 12px; border-top: 1px solid var(--border-soft); text-align: center; }
+.sidebar-copyright { display: block; color: var(--text-muted); font-size: 11px; white-space: nowrap; text-align: center; }
 
 .sidebar.collapsed .brand-name,
 .sidebar.collapsed .menu-text,
@@ -650,7 +650,6 @@ button.modal-backdrop:active:not(:disabled) { position: absolute; inset: 0; padd
 .toolbar-main { display: flex; align-items: center; justify-content: space-between; gap: 14px 20px; flex-wrap: wrap; }
 .toolbar-left { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
 .toolbar-title { margin: 0; font-size: 19px; font-weight: 700; letter-spacing: -.02em; color: var(--text); }
-.toolbar-subtitle { color: var(--text-muted); font-size: 12px; font-weight: 400; }
 .toolbar-right { display: flex; align-items: center; gap: 10px; }
 .toolbar-filters { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border-soft); }
 
@@ -677,3 +676,42 @@ button.modal-backdrop:active:not(:disabled) { position: absolute; inset: 0; padd
 
 /* ─── 表格加载态 ─── */
 .table-busy { opacity: .55; transition: opacity .15s ease; }
+
+/* ─── 表格空状态：居中配图标 ─── */
+.table-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 56px 20px;
+  color: var(--text-muted);
+}
+.table-empty svg { opacity: .55; }
+.table-empty span { font-size: 13px; }
+
+/* ─── 页内切换：默认透明，选中才高亮，避免和主按钮混淆 ─── */
+.tabs { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tabs button {
+  padding: 7px 14px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  box-shadow: none;
+  transition: color .15s ease, background .15s ease, border-color .15s ease;
+}
+.tabs button:hover:not(:disabled) { color: var(--text); background: var(--surface-subtle); }
+.tabs button.active {
+  color: var(--primary);
+  background: var(--primary-soft);
+  border-color: color-mix(in srgb, var(--primary) 32%, transparent);
+  font-weight: 600;
+}
+
+/* ─── 列表页脚：分页贴底 ─── */
+.panel { display: flex; flex-direction: column; }
+.panel > .table-scroll { flex: 1 0 auto; }

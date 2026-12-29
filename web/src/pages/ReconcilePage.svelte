@@ -1,6 +1,6 @@
 <script>
   import { onMount } from 'svelte';
-  import { CheckCircle2, RefreshCw } from '@lucide/svelte';
+  import { CheckCircle2, RefreshCw, Inbox } from '@lucide/svelte';
   import { get, post } from '../api.js';
   import { money, tokens, dateTime } from '../api.js';
   import PageToolbar from '../components/PageToolbar.svelte';
@@ -82,7 +82,7 @@
 </script>
 
 <div class="page-fill">
-  <PageToolbar title="账单对账" subtitle="断流或费用未知的尝试在此按上游账单确认，系统不会重发请求。">
+  <PageToolbar title="账单对账">
     {#snippet right()}
       <button class="ghost" onclick={load} disabled={busy}><RefreshCw size={15} /> 刷新</button>
     {/snippet}
@@ -136,7 +136,7 @@
                 </tr>
               {/if}
             {:else}
-              <tr class="empty-row"><td colspan="7">{busy ? '读取中…' : '暂无核对记录'}</td></tr>
+              <tr class="empty-row"><td colspan="7"><div class="table-empty"><Inbox size={26} /><span>{busy ? '读取中…' : '暂无核对记录'}</span></div></td></tr>
             {/each}
           </tbody>
         </table>
@@ -157,7 +157,7 @@
                 <td>{dateTime(cost.started_at)}</td>
               </tr>
             {:else}
-              <tr class="empty-row"><td colspan="7">{busy ? '读取中…' : '暂无费用记录'}</td></tr>
+              <tr class="empty-row"><td colspan="7"><div class="table-empty"><Inbox size={26} /><span>{busy ? '读取中…' : '暂无费用记录'}</span></div></td></tr>
             {/each}
           </tbody>
         </table>
@@ -170,8 +170,6 @@
 
 <style>
   .page-pad { padding: 16px 24px; }
-  .tabs { display: flex; align-items: center; gap: 8px; }
-  .tabs button.active { color: var(--primary); border-color: var(--primary); background: var(--primary-soft); }
   .form-row td { background: var(--surface-subtle); padding: 0; }
   .reconcile-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; padding: 14px 18px; }
   .reconcile-form label { display: flex; flex-direction: column; gap: 6px; color: var(--text-secondary); font-size: 12px; }

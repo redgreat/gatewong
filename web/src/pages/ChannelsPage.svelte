@@ -1,6 +1,6 @@
 <script>
   import { onMount } from 'svelte';
-  import { Plus, Plug, Power, Trash2, ShieldAlert } from '@lucide/svelte';
+  import { Plus, Plug, Power, Trash2, ShieldAlert, Inbox } from '@lucide/svelte';
   import { get, post, patch, del } from '../api.js';
   import { dateTime } from '../api.js';
   import PageToolbar from '../components/PageToolbar.svelte';
@@ -177,7 +177,7 @@
 </script>
 
 <div class="page-fill">
-  <PageToolbar title="渠道" subtitle="新增后先探测，通过再启用；地址或密钥变更会使其失效。">
+  <PageToolbar title="渠道">
     {#snippet right()}
       {#if canWrite}
         <button onclick={() => { creating = true; error = ''; }}><Plus size={15} /> 新建渠道</button>
@@ -218,7 +218,7 @@
               <td class="wrap-cell">{item.base_url}</td>
             </tr>
           {:else}
-            <tr class="empty-row"><td colspan="6">暂无渠道，先新增供应商与渠道</td></tr>
+            <tr class="empty-row"><td colspan="6"><div class="table-empty"><Inbox size={26} /><span>暂无渠道，先新增供应商与渠道</span></div></td></tr>
           {/each}
         </tbody>
       </table>
@@ -314,7 +314,7 @@
                   <td>{model.capabilities?.output_token_bound ?? '—'}</td>
                 </tr>
               {:else}
-                <tr class="empty-row"><td colspan="3">暂无模型</td></tr>
+                <tr class="empty-row"><td colspan="3"><div class="table-empty"><Inbox size={26} /><span>暂无模型</span></div></td></tr>
               {/each}
             </tbody>
           </table>
