@@ -22,3 +22,5 @@ _checkouts/
 /priv/static/
 
 *.dump
+
+.workbuddy-ai/
