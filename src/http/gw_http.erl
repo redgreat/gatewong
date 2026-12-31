@@ -25,89 +25,7 @@
 %% 管理台静态资源由 cowboy_static 直接托管。
 %% @end
 child_spec() ->
-    Dispatch = cowboy_router:compile([
-        {'_', [
-            {"/v1/chat/completions", gw_pipeline, []},
-            {"/v1/models", gw_models_http, []},
-            {"/api/admin/price-policies", gw_catalog_http, #{
-                <<"GET">> => policies, <<"POST">> => new_policy
-            }},
-            {"/api/admin/price-policies/:id/versions", gw_catalog_http, #{
-                <<"GET">> => versions, <<"POST">> => publish_price
-            }},
-            {"/api/admin/channel-models/:id/token-bounds", gw_catalog_http, #{
-                <<"PUT">> => token_bounds
-            }},
-            {"/api/admin/channel-models/:id/price-policy", gw_catalog_http, #{
-                <<"PUT">> => purchase_policy
-            }},
-            {"/api/admin/aliases/:id/price-policy", gw_catalog_http, #{
-                <<"PUT">> => reference_policy
-            }},
-            {"/api/admin/reconciliation", gw_catalog_http, #{<<"GET">> => reconciliation}},
-            {"/api/admin/requests/:id/statement", gw_catalog_http, #{<<"POST">> => statement}},
-            {"/api/admin/requests/:id/reconcile", gw_catalog_http, #{<<"POST">> => reconcile}},
-            {"/api/admin/aliases/:id/rollback", gw_catalog_http, #{<<"POST">> => rollback_alias}},
-            {"/api/admin/jobs", gw_catalog_http, #{<<"GET">> => jobs}},
-            {"/api/admin/daily-reports", gw_catalog_http, #{<<"GET">> => daily_reports}},
-            {"/api/admin/overview", gw_catalog_http, #{<<"GET">> => overview}},
-            {"/api/admin/trend", gw_catalog_http, #{<<"GET">> => trend}},
-            {"/api/admin/requests", gw_catalog_http, #{<<"GET">> => requests}},
-            {"/api/admin/requests/count", gw_catalog_http, #{<<"GET">> => request_count}},
-            {"/api/admin/requests/:id", gw_catalog_http, #{<<"GET">> => request_detail}},
-            {"/api/admin/costs/summary", gw_catalog_http, #{<<"GET">> => cost_summary}},
-            {"/api/admin/costs/count", gw_catalog_http, #{<<"GET">> => cost_count}},
-            {"/api/admin/costs", gw_catalog_http, #{<<"GET">> => costs}},
-            {"/api/admin/requests/:id/costs", gw_catalog_http, #{<<"GET">> => request_costs}},
-            {"/api/admin/users", gw_catalog_http, #{<<"GET">> => users}},
-            {"/api/admin/keys", gw_catalog_http, #{<<"GET">> => keys, <<"POST">> => new_key}},
-            {"/api/admin/keys/:id", gw_catalog_http, #{<<"GET">> => key}},
-            {"/api/admin/keys/:id/limits", gw_catalog_http, #{
-                <<"GET">> => limits, <<"PUT">> => set_limits
-            }},
-            {"/api/admin/keys/:id/budgets", gw_catalog_http, #{
-                <<"GET">> => budgets, <<"PUT">> => set_budget
-            }},
-            {"/api/admin/keys/:id/aliases", gw_catalog_http, #{<<"PUT">> => key_aliases}},
-            {"/api/admin/keys/:id/rotate", gw_catalog_http, #{<<"POST">> => rotate_key}},
-            {"/api/admin/keys/:id/revoke", gw_catalog_http, #{<<"POST">> => revoke_key}},
-            {"/health", ?MODULE, health},
-            {"/ready", ?MODULE, ready},
-            {"/api/admin/login", gw_admin_http, login},
-            {"/api/admin/session", gw_admin_http, session},
-            {"/api/admin/logout", gw_admin_http, logout},
-            {"/api/admin/providers", gw_catalog_http, #{
-                <<"GET">> => providers, <<"POST">> => new_provider
-            }},
-            {"/api/admin/channels", gw_catalog_http, #{
-                <<"GET">> => channels, <<"POST">> => new_channel
-            }},
-            {"/api/admin/channels/:id", gw_catalog_http, #{
-                <<"GET">> => channel, <<"PATCH">> => edit_channel, <<"DELETE">> => delete_channel
-            }},
-            {"/api/admin/channels/:id/test", gw_catalog_http, #{<<"POST">> => test_channel}},
-            {"/api/admin/channels/:id/activate", gw_catalog_http, #{<<"POST">> => activate_channel}},
-            {"/api/admin/channels/:id/disable", gw_catalog_http, #{<<"POST">> => disable_channel}},
-            {"/api/admin/channels/:id/references", gw_catalog_http, #{<<"GET">> => references}},
-            {"/api/admin/channels/:id/models", gw_catalog_http, #{
-                <<"GET">> => models, <<"POST">> => new_model
-            }},
-            {"/api/admin/aliases", gw_catalog_http, #{
-                <<"GET">> => aliases, <<"POST">> => new_alias
-            }},
-            {"/api/admin/aliases/:id", gw_catalog_http, #{<<"GET">> => alias}},
-            {"/api/admin/aliases/:id/routes", gw_catalog_http, #{
-                <<"GET">> => routes, <<"PUT">> => replace_routes
-            }},
-            {"/api/admin/aliases/:id/simulate", gw_catalog_http, #{<<"GET">> => simulate}},
-            {"/api/admin/aliases/:id/publish", gw_catalog_http, #{<<"POST">> => publish_alias}},
-            {"/api/admin/aliases/:id/disable", gw_catalog_http, #{<<"POST">> => disable_alias}},
-            {"/api/admin/aliases/:id/revisions", gw_catalog_http, #{<<"GET">> => revisions}},
-            {"/admin", cowboy_static, {priv_file, gatewong, "static/index.html"}},
-            %% 图标等根级静态文件与打包资源一并由 static 目录托管。
-            {"/admin/[...]", cowboy_static, {priv_dir, gatewong, "static"}}
-        ]}
-    ]),
+    Dispatch = gw_router:dispatch(),
     IP = application:get_env(gatewong, http_ip, {127, 0, 0, 1}),
     Port = application:get_env(gatewong, http_port, 8080),
     ranch:child_spec(
@@ -117,6 +35,8 @@ child_spec() ->
         cowboy_clear,
         #{
             env => #{dispatch => Dispatch},
+            %% 在路由之后、处理器之前写入静态资源缓存头。
+            middlewares => [cowboy_router, gw_cache, cowboy_handler],
             connection_type => supervisor,
             dynamic_buffer => false
         }
