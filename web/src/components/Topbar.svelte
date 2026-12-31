@@ -25,6 +25,11 @@
   }
 </script>
 
+<svelte:window
+  onclick={() => (menuOpen = false)}
+  onkeydown={(event) => event.key === 'Escape' && (menuOpen = false)}
+/>
+
 <header class="topbar">
   <div class="topbar-spacer"></div>
 
@@ -38,7 +43,15 @@
 
     {#if account}
       <div class="account-menu">
-        <button class="account-trigger" onclick={() => (menuOpen = !menuOpen)}>
+        <button
+          class="account-trigger"
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          onclick={(event) => {
+            event.stopPropagation();
+            menuOpen = !menuOpen;
+          }}
+        >
           <span class="avatar">{account.username?.slice(0, 1) ?? 'U'}</span>
           <span class="account-copy">
             <strong>{account.username}</strong>

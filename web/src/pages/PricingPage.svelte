@@ -1,15 +1,16 @@
 <script>
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { Plus, Tags, Trash2, Inbox } from '@lucide/svelte';
-  import { get, post, put } from '../api.js';
-  import { dateTime } from '../api.js';
+  import { get, post, put, dateTime } from '../api.js';
+  import { notify } from '../toast.js';
   import PageToolbar from '../components/PageToolbar.svelte';
   import QueryBar from '../components/QueryBar.svelte';
   import Drawer from '../components/Drawer.svelte';
-  import EmptyState from '../components/EmptyState.svelte';
+  import Modal from '../components/Modal.svelte';
   import Pager from '../components/Pager.svelte';
 
   // 价格策略：列表只展示策略本身，版本与发布表单收在右侧抽屉里。
+  const dayTypes = { ALL: '每天', WORKDAY: '工作日', WEEKEND: '周末' };
   const prices = [
     ['input_price', '输入'],
     ['output_price', '输出'],
@@ -18,6 +19,13 @@
     ['reasoning_price', '推理']
   ];
 
+  function minutesText(value) {
+    const total = Math.max(0, Number(value) || 0);
+    const hours = String(Math.floor(total / 60)).padStart(2, '0');
+    const minutes = String(total % 60).padStart(2, '0');
+    return `${hours}:${minutes}`;
+  }
+
   let { canWrite = false, channels = [], models = [], aliases = [], onCatalogChange = () => {} } = $props();
 
   let policies = $state([]);
@@ -25,11 +33,10 @@
   let bindings = $state([]);
   let policy = $state(null);
   let keyword = $state('');
-  $effect(() => { keyword; page = 1; });
+  $effect(() => { keyword; page = 1; counted = false; });
   let busy = $state(false);
-  let error = $state('');
-  let feedback = $state('');
   let creating = $state(false);
+  let versionCounts = $state({});
   let policyName = $state('');
   let periods = $state([period()]);
   let publishForm = $state({ currency: 'CNY', timezone: 'Asia/Shanghai', effective_at: '' });
@@ -44,17 +51,16 @@
 
   const PAGE_SIZE = 10;
   let page = $state(1);
+  let counted = $state(false);
   let paged = $derived(filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE));
 
   async function run(task) {
     if (busy) return;
     busy = true;
-    error = '';
-    feedback = '';
     try {
       await task();
     } catch (failure) {
-      error = failure.message;
+      notify(failure.message, 'error');
     } finally {
       busy = false;
     }
@@ -70,6 +76,7 @@
     await run(async () => {
       policy = item;
       versions = await get('price-policies/' + item.id + '/versions');
+      versionCounts = { ...versionCounts, [item.id]: versions.length };
       bindings = [
         ...models
           .filter((m) => m.price_policy_id === item.id)
@@ -94,7 +101,7 @@
       creating = false;
       await load();
       await open(item);
-      feedback = '策略已创建';
+      notify('策略已创建');
     });
   }
 
@@ -108,7 +115,8 @@
       );
       await post('price-policies/' + policy.id + '/versions', data);
       versions = await get('price-policies/' + policy.id + '/versions');
-      feedback = '已发布新版本';
+      versionCounts = { ...versionCounts, [policy.id]: versions.length };
+      notify('已发布新版本');
     });
   }
 
@@ -116,9 +124,10 @@
     await run(async () => {
       await put(path + '/price-policy', { policy_id: value || null });
       await onCatalogChange();
+      await tick();
       await load();
       if (policy) await open(policy);
-      feedback = '绑定已更新';
+      notify('绑定已更新');
     });
   }
 
@@ -129,7 +138,7 @@
   <PageToolbar title="价格策略">
     {#snippet right()}
       {#if canWrite}
-        <button onclick={() => { creating = true; error = ''; }}><Plus size={15} /> 新建策略</button>
+        <button onclick={() => (creating = true)}><Plus size={15} /> 新建策略</button>
       {/if}
     {/snippet}
     {#snippet filters()}
@@ -139,9 +148,6 @@
     {/snippet}
   </PageToolbar>
 
-  {#if error}<div class="panel"><div class="page-pad"><EmptyState kind="error" text={error} /></div></div>{/if}
-  {#if feedback}<div class="panel"><div class="page-pad"><p class="status-link success">{feedback}</p></div></div>{/if}
-
   <div class="panel">
     <div class="table-scroll" class:table-busy={busy}>
       <table class="data-table">
@@ -150,7 +156,7 @@
           {#each paged as item (item.id)}
             <tr class="clickable" onclick={() => open(item)}>
               <td class="strong-cell">{item.name}</td>
-              <td>{versions.length && policy?.id === item.id ? versions.length : '—'}</td>
+              <td>{versionCounts[item.id] ?? '—'}</td>
               <td>
                 {[
                   ...models.filter((m) => m.price_policy_id === item.id).map((m) => '采购 · ' + m.upstream_model),
@@ -165,25 +171,25 @@
         </tbody>
       </table>
     </div>
-      <Pager page={page} pageSize={PAGE_SIZE} total={filtered.length}
-        hasMore={page * PAGE_SIZE < filtered.length} onChange={(p) => (page = p)} />
+      <Pager page={page} pageSize={PAGE_SIZE} total={counted ? filtered.length : null}
+        hasMore={page * PAGE_SIZE < filtered.length} onChange={(p) => { counted = true; page = p; }} />
   </div>
 </div>
 
 <Drawer open={!!policy} title={policy?.name ?? '价格策略'} onClose={() => (policy = null)}>
   {#if policy}
     <div class="drawer-body">
-      {#each versions as version (version.version)}
-        <details class="version">
-          <summary>版本 {version.version} · {version.currency} · {version.timezone} · {dateTime(version.effective_at)}</summary>
+      {#each versions as version, index (version.version)}
+        <details class="version" open={index === 0}>
+          <summary>版本 {version.version} · {version.currency} · {version.timezone} · {dateTime(version.effective_at)}{index === 0 ? ' · 最新' : ''}</summary>
           <div class="table-scroll">
             <table class="data-table">
               <thead><tr><th>日期</th><th>时段</th>{#each prices as [, label]}<th>{label}</th>{/each}</tr></thead>
               <tbody>
                 {#each version.periods as row}
                   <tr>
-                    <td>{row.day_type}</td>
-                    <td>{row.start_min}–{row.end_min}</td>
+                    <td>{dayTypes[row.day_type] ?? row.day_type}</td>
+                    <td>{minutesText(row.start_min)}–{minutesText(row.end_min)}</td>
                     {#each prices as [key]}<td>{row[key] ?? '—'}</td>{/each}
                   </tr>
                 {/each}
@@ -246,7 +252,14 @@
           <h3>绑定到对象</h3>
           <div class="form-grid">
             <label>渠道模型
-              <select value="" onchange={(e) => e.currentTarget.value && bind('channel-models/' + e.currentTarget.value, policy.id)}>
+              <select
+                value=""
+                onchange={(e) => {
+                  const value = e.currentTarget.value;
+                  e.currentTarget.value = '';
+                  if (value) bind('channel-models/' + value, policy.id);
+                }}
+              >
                 <option value="">选择渠道模型</option>
                 {#each models as m (m.id)}
                   <option value={m.id}>{(channels.find((c) => c.id === m.channel_id)?.name ?? '') + ' / ' + m.upstream_model}</option>
@@ -254,7 +267,14 @@
               </select>
             </label>
             <label>模型别名
-              <select value="" onchange={(e) => e.currentTarget.value && bind('aliases/' + e.currentTarget.value, policy.id)}>
+              <select
+                value=""
+                onchange={(e) => {
+                  const value = e.currentTarget.value;
+                  e.currentTarget.value = '';
+                  if (value) bind('aliases/' + value, policy.id);
+                }}
+              >
                 <option value="">选择别名</option>
                 {#each aliases as a (a.id)}<option value={a.id}>{a.name}</option>{/each}
               </select>
@@ -266,22 +286,14 @@
   {/if}
 </Drawer>
 
-{#if creating}
-  <div class="modal-layer" role="dialog" aria-modal="true" aria-label="新建策略">
-    <div class="modal">
-      <div class="modal-header">
-        <h2>新建价格策略</h2>
-        <button class="icon-button" aria-label="关闭" onclick={() => (creating = false)}>×</button>
-      </div>
-      <div class="form-body">
-        <label>策略名称<input bind:value={policyName} maxlength="100" placeholder="例如：深水航线采购价" /></label>
-        <div class="form-actions">
-          <button onclick={createPolicy} disabled={busy || !policyName.trim()}><Tags size={15} /> 创建</button>
-        </div>
-      </div>
+<Modal open={creating} title="新建价格策略" onClose={() => (creating = false)}>
+  <div class="form-body">
+    <label>策略名称<input bind:value={policyName} maxlength="100" placeholder="例如：深水航线采购价" /></label>
+    <div class="form-actions">
+      <button onclick={createPolicy} disabled={busy || !policyName.trim()}><Tags size={15} /> 创建</button>
     </div>
   </div>
-{/if}
+</Modal>
 
 <style>
   .clickable { cursor: pointer; }
@@ -289,6 +301,8 @@
   .drawer-body { display: flex; flex-direction: column; gap: 16px; }
   .version { border: 1px solid var(--border-soft); border-radius: 10px; overflow: hidden; }
   .version summary { padding: 12px 14px; cursor: pointer; color: var(--text); font-size: 13px; background: var(--surface-subtle); }
+  .version .data-table { min-width: 540px; }
+  .version .data-table th, .version .data-table td { white-space: nowrap; padding: 0 12px; }
   .publish { display: flex; flex-direction: column; gap: 12px; padding-top: 14px; border-top: 1px solid var(--border-soft); }
   .publish h3 { margin: 0; font-size: 14px; }
   .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
@@ -297,7 +311,7 @@
   .period-row input[type=number] { width: 6.5rem; }
   .actions-row { display: flex; flex-wrap: wrap; gap: 10px; }
   .bind-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--border-soft); font-size: 13px; }
-  .form-body { display: flex; flex-direction: column; gap: 16px; padding: 18px 20px 20px; }
+  .form-body { display: flex; flex-direction: column; gap: 16px; padding: 4px 0 0; }
   .form-body label { display: flex; flex-direction: column; gap: 7px; color: var(--text-secondary); font-size: 12px; font-weight: 550; }
   .form-actions { display: flex; justify-content: flex-end; gap: 10px; }
   .ghost.small { width: 30px; height: 30px; padding: 0; }

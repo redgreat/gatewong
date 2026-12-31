@@ -1,10 +1,9 @@
 <script>
   import { onMount } from 'svelte';
   import { RefreshCw, Inbox } from '@lucide/svelte';
-  import { get } from '../api.js';
-  import { money, tokens, percent, dateTime } from '../api.js';
+  import { get, money, tokens, percent, dateTime } from '../api.js';
+  import { notify } from '../toast.js';
   import PageToolbar from '../components/PageToolbar.svelte';
-  import EmptyState from '../components/EmptyState.svelte';
   import Pager from '../components/Pager.svelte';
 
   // 运营日报与后台任务：日报按租户与日期唯一，任务列表不暴露租约令牌与密钥。
@@ -16,18 +15,19 @@
   let jobs = $state([]);
   let state = $state('failed');
   let busy = $state(false);
-  let error = $state('');
   let tab = $state('reports');
 
   const PAGE_SIZE = 10;
-  let page = $state(1);
-  let pagedReports = $derived(reports.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE));
-  let pagedJobs = $derived(jobs.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE));
+  let reportPage = $state(1);
+  let jobPage = $state(1);
+  let reportCounted = $state(false);
+  let jobCounted = $state(false);
+  let pagedReports = $derived(reports.slice((reportPage - 1) * PAGE_SIZE, reportPage * PAGE_SIZE));
+  let pagedJobs = $derived(jobs.slice((jobPage - 1) * PAGE_SIZE, jobPage * PAGE_SIZE));
 
   async function refresh(filter = state) {
     if (busy) return;
     busy = true;
-    error = '';
     try {
       const [daily, list] = await Promise.all([
         get('daily-reports'),
@@ -36,8 +36,9 @@
       reports = daily;
       jobs = list;
       state = filter;
+      jobPage = 1;
     } catch (e) {
-      error = e.message;
+      notify(e.message, 'error');
     } finally {
       busy = false;
     }
@@ -71,8 +72,6 @@
     {/snippet}
   </PageToolbar>
 
-  {#if error}<div class="panel"><div class="page-pad"><EmptyState kind="error" text={error} /></div></div>{/if}
-
   <div class="panel">
     <div class="table-scroll" class:table-busy={busy}>
       {#if tab === 'reports'}
@@ -103,8 +102,8 @@
             {/each}
           </tbody>
         </table>
-        <Pager page={page} pageSize={PAGE_SIZE} total={reports.length}
-          hasMore={page * PAGE_SIZE < reports.length} onChange={(p) => (page = p)} />
+        <Pager page={reportPage} pageSize={PAGE_SIZE} total={reportCounted ? reports.length : null}
+          hasMore={reportPage * PAGE_SIZE < reports.length} onChange={(p) => { reportCounted = true; reportPage = p; }} />
       {:else}
         <table class="data-table">
           <thead>
@@ -130,8 +129,8 @@
             {/each}
           </tbody>
         </table>
-        <Pager page={page} pageSize={PAGE_SIZE} total={jobs.length}
-          hasMore={page * PAGE_SIZE < jobs.length} onChange={(p) => (page = p)} />
+        <Pager page={jobPage} pageSize={PAGE_SIZE} total={jobCounted ? jobs.length : null}
+          hasMore={jobPage * PAGE_SIZE < jobs.length} onChange={(p) => { jobCounted = true; jobPage = p; }} />
       {/if}
     </div>
   </div>

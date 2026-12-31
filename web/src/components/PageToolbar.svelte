@@ -1,7 +1,7 @@
 <script>
-  // 页头：标题、副标题与查询条件同处一个卡片，右侧是主操作按钮。
-  // 对应 ai-gateway-ui 的 PageToolbar：标题行 + 筛选行 + 右侧操作。
-  let { title = '', children } = $props();
+  // 页头：标题与右侧操作同处一个卡片，下方是筛选行。
+  // 命名 snippet 在 Svelte 5 中直接作为 props 传入。
+  let { title = '', right, filters } = $props();
 </script>
 
 <section class="page-toolbar">
@@ -9,11 +9,11 @@
     <div class="toolbar-left">
       <h2 class="toolbar-title">{title}</h2>
     </div>
-    {#if children?.right}
-      <div class="toolbar-right">{@render children.right()}</div>
+    {#if right}
+      <div class="toolbar-right">{@render right()}</div>
     {/if}
   </div>
-  {#if children?.filters}
-    <div class="toolbar-filters">{@render children.filters()}</div>
+  {#if filters}
+    <div class="toolbar-filters">{@render filters()}</div>
   {/if}
 </section>

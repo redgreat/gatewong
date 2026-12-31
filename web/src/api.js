@@ -2,6 +2,7 @@
 // 所有页面通过它访问 /api/admin，避免各处重复拼头和处理错误。
 
 const ERRORS = {
+  network: '无法连接管理接口，请检查网络后重试。',
   duplicate: '此名称或标识已存在。',
   invalid_payload: '提交的内容不合法，请检查后重试。',
   invalid_reference: '引用的对象不存在或已被删除。',
@@ -9,12 +10,19 @@ const ERRORS = {
   invalid_currency: '币种与已确认的币种不一致。',
   unsupported_protocol: '不支持的渠道协议。',
   unsupported_parameter: '上游协议不支持该参数。',
+  unsupported_media_type: '请求格式不受支持。',
+  body_too_large: '提交内容过大。',
   not_found: '对象不存在或已被删除。',
   channel_not_verified: '渠道尚未通过探测，不能启用。',
+  channel_not_deletable: '渠道已被使用，不能删除。',
   channel_in_use: '停用后以下别名将失去可用线路。',
   no_eligible_routes: '没有可用的线路，无法发布。',
   stale_probe: '探测结果已过期，请重新探测。',
   correction_conflict: '该尝试已有不同的核对结果。',
+  inactive_key: '密钥已失效，不能执行该操作。',
+  csrf: '页面令牌已失效，请刷新页面后重试。',
+  encryption_unavailable: '渠道密钥服务不可用，请稍后重试。',
+  unavailable: '服务暂不可用，请稍后重试。',
   unauthenticated: '会话已过期，请重新登录。',
   forbidden: '此账号没有该操作权限。'
 };
@@ -29,6 +37,7 @@ export class ApiError extends Error {
 }
 
 let csrfToken = '';
+let unauthorizedHandler = null;
 
 export function setCsrf(token) {
   csrfToken = token || '';
@@ -36,6 +45,11 @@ export function setCsrf(token) {
 
 export function getCsrf() {
   return csrfToken;
+}
+
+// 会话失效时由外层切换到登录页，避免页面停在满屏报错。
+export function onUnauthorized(handler) {
+  unauthorizedHandler = handler;
 }
 
 export async function request(path, { method = 'GET', body } = {}) {
@@ -68,6 +82,7 @@ export async function request(path, { method = 'GET', body } = {}) {
   }
 
   if (!response.ok) {
+    if (response.status === 401 && unauthorizedHandler) unauthorizedHandler();
     throw new ApiError(response.status, data?.error, data);
   }
   return data;

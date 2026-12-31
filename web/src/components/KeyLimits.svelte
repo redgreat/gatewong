@@ -1,8 +1,9 @@
 <script>
-  import { get, put } from '../api.js';
-  import { money } from '../api.js';
+  import { onMount } from 'svelte';
+  import { get, put, money } from '../api.js';
+  import { notify } from '../toast.js';
 
-  // 单个密钥的限流与月度预算：嵌在密钥列表下方，展开时才拉取。
+  // 单个密钥的限流与月度预算：由密钥列表按需展开，展开时才拉取。
   let { item, canWrite = false } = $props();
   let busy = $state(false);
   let error = $state('');
@@ -21,6 +22,8 @@
     try {
       if (resource) await put(path + resource, data);
       [limits, budgets] = await Promise.all([get(path + 'limits'), get(path + 'budgets')]);
+      if (resource === 'limits') notify('限流配置已保存');
+      if (resource === 'budgets') notify('月度预算已保存');
       const first = budgets[0];
       if (first) {
         currency = first.currency;
@@ -37,6 +40,9 @@
   function editable() {
     return canWrite && item.active && !busy;
   }
+
+  // 组件只在展开时挂载，进来即拉取当前限流与预算。
+  onMount(() => { void load(); });
 </script>
 
 <div class="limits">
@@ -84,8 +90,10 @@
         <button class="ghost" disabled={!editable()} onclick={() => load('budgets', { currency, mode, ceiling })}>保存预算</button>
       </div>
     {/if}
+  {:else if busy}
+    <p class="record-count">正在读取限流与预算…</p>
   {:else}
-    <button class="ghost" disabled={busy} onclick={() => load()}>加载限流与预算</button>
+    <button class="ghost" disabled={busy} onclick={() => load()}>重新加载限流与预算</button>
   {/if}
 </div>
 

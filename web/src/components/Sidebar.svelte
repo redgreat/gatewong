@@ -27,8 +27,9 @@
   ];
 
   function navigate(id) {
+    if (view === id) return;
     view = id;
-    if (typeof history !== 'undefined') history.replaceState(null, '', `#/${id}`);
+    if (typeof history !== 'undefined') history.pushState(null, '', `#/${id}`);
   }
 </script>
 

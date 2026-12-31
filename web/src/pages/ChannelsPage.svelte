@@ -1,11 +1,10 @@
 <script>
   import { onMount } from 'svelte';
   import { Plus, Plug, Power, Trash2, ShieldAlert, Inbox } from '@lucide/svelte';
-  import { get, post, patch, del } from '../api.js';
-  import { dateTime } from '../api.js';
+  import { get, post, patch, del, dateTime, tokens } from '../api.js';
+  import { notify } from '../toast.js';
   import PageToolbar from '../components/PageToolbar.svelte';
   import QueryBar from '../components/QueryBar.svelte';
-  import EmptyState from '../components/EmptyState.svelte';
   import Pager from '../components/Pager.svelte';
   import Modal from '../components/Modal.svelte';
   import Drawer from '../components/Drawer.svelte';
@@ -28,12 +27,10 @@
   let channelModels = $state([]);
   let references = $state(null);
   let busy = $state(false);
-  let error = $state('');
-  let feedback = $state('');
   let creating = $state(false);
   let providerName = $state('');
   let keyword = $state('');
-  $effect(() => { keyword; page = 1; });
+  $effect(() => { keyword; page = 1; counted = false; });
   let statusFilter = $state('');
 
   let filtered = $derived(
@@ -50,29 +47,30 @@
 
   const PAGE_SIZE = 10;
   let page = $state(1);
+  let counted = $state(false);
   let paged = $derived(filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE));
 
   async function run(task) {
     if (busy) return;
     busy = true;
-    error = '';
-    feedback = '';
     try {
       await task();
     } catch (failure) {
-      error = failure.message;
+      notify(failure.message, 'error');
     } finally {
       busy = false;
     }
   }
 
   async function refresh() {
-    providers = await get('providers');
-    channels = await get('channels');
-    const all = [];
-    for (const item of channels) all.push(...(await get('channels/' + item.id + '/models')));
-    models = all;
-    onCatalogChange({ providers, channels, models });
+    const [providerList, channelList] = await Promise.all([get('providers'), get('channels')]);
+    const modelLists = await Promise.all(
+      channelList.map((item) => get('channels/' + item.id + '/models'))
+    );
+    providers = providerList;
+    channels = channelList;
+    models = modelLists.flat();
+    onCatalogChange({ channels, models });
   }
 
   async function open(item) {
@@ -97,13 +95,13 @@
       await post('providers', { name: providerName.trim() });
       providerName = '';
       await refresh();
-      feedback = '供应商已创建';
+      notify('供应商已创建');
     });
   }
 
   async function createChannel() {
     if (!form.provider_id || !form.name || !form.base_url || !form.secret) {
-      error = '请填写供应商、名称、上游地址与密钥。';
+      notify('请填写供应商、名称、上游地址与密钥。', 'error');
       return;
     }
     await run(async () => {
@@ -112,7 +110,7 @@
       form = { provider_id: '', protocol: 'openai_compatible', name: '', base_url: '', secret: '' };
       await refresh();
       await open(created);
-      feedback = '渠道已创建，请先探测连通性再启用';
+      notify('渠道已创建，请先探测连通性再启用');
     });
   }
 
@@ -125,7 +123,7 @@
       channel = await patch('channels/' + channel.id, data);
       references = null;
       await refresh();
-      feedback = '渠道已保存，地址或密钥变更后需要重新探测';
+      notify('渠道已保存，地址或密钥变更后需要重新探测');
     });
   }
 
@@ -137,7 +135,7 @@
         channel = null;
         channelModels = [];
         await refresh();
-        feedback = '渠道已删除';
+        notify('渠道已删除');
         return;
       }
       if (name === 'references') {
@@ -145,7 +143,9 @@
         return;
       }
       const result = await post('channels/' + channel.id + '/' + name);
-      if (name === 'test') feedback = result.ok ? '探测通过' : '探测失败（' + (result.error ?? '未知') + '）';
+      if (name === 'test') notify(result.ok ? '探测通过' : '探测失败（' + (result.error ?? '未知') + '）', result.ok ? 'info' : 'error');
+      else if (name === 'activate') notify('渠道已启用');
+      else if (name === 'disable') notify('渠道已停用');
       channel = await get('channels/' + channel.id);
       await refresh();
     });
@@ -165,7 +165,7 @@
       modelForm = { upstream_model: '', input_token_bound: '', output_token_bound: '' };
       channelModels = await get('channels/' + channel.id + '/models');
       await refresh();
-      feedback = '模型已添加';
+      notify('模型已添加');
     });
   }
 
@@ -180,7 +180,7 @@
   <PageToolbar title="渠道">
     {#snippet right()}
       {#if canWrite}
-        <button onclick={() => { creating = true; error = ''; }}><Plus size={15} /> 新建渠道</button>
+        <button onclick={() => (creating = true)}><Plus size={15} /> 新建渠道</button>
       {/if}
     {/snippet}
     {#snippet filters()}
@@ -197,9 +197,6 @@
       </QueryBar>
     {/snippet}
   </PageToolbar>
-
-  {#if error}<div class="panel"><div class="page-pad"><EmptyState kind="error" text={error} /></div></div>{/if}
-  {#if feedback}<div class="panel"><div class="page-pad"><p class="status-link success">{feedback}</p></div></div>{/if}
 
   <div class="panel">
     <div class="table-scroll" class:table-busy={busy}>
@@ -218,15 +215,23 @@
               <td class="wrap-cell">{item.base_url}</td>
             </tr>
           {:else}
-            <tr class="empty-row"><td colspan="6"><div class="table-empty"><Inbox size={26} /><span>暂无渠道，先新增供应商与渠道</span></div></td></tr>
+            <tr class="empty-row"><td colspan="6"><div class="table-empty"><Inbox size={26} /><span>{busy ? '读取中…' : '暂无渠道，先新增供应商与渠道'}</span></div></td></tr>
           {/each}
         </tbody>
       </table>
     </div>
-      <Pager page={page} pageSize={PAGE_SIZE} total={filtered.length}
-        hasMore={page * PAGE_SIZE < filtered.length} onChange={(p) => (page = p)} />
+      <Pager page={page} pageSize={PAGE_SIZE} total={counted ? filtered.length : null}
+        hasMore={page * PAGE_SIZE < filtered.length} onChange={(p) => { counted = true; page = p; }} />
     {#if canWrite}
-      <div class="page-pad">
+      <div class="provider-strip">
+        <span class="provider-title">供应商</span>
+        <div class="provider-list">
+          {#each providers as provider (provider.id)}
+            <span class="pill">{provider.name}</span>
+          {:else}
+            <span class="record-count">还没有供应商，先在右侧新增一个。</span>
+          {/each}
+        </div>
         <div class="inline-form">
           <input bind:value={providerName} placeholder="新增供应商名称" maxlength="100" />
           <button class="ghost" onclick={createProvider} disabled={busy || !providerName.trim()}>新增供应商</button>
@@ -310,8 +315,8 @@
               {#each channelModels as model (model.id)}
                 <tr>
                   <td class="strong-cell">{model.upstream_model}</td>
-                  <td>{model.capabilities?.input_token_bound ?? '—'}</td>
-                  <td>{model.capabilities?.output_token_bound ?? '—'}</td>
+                  <td>{model.capabilities?.input_token_bound != null ? tokens(model.capabilities.input_token_bound) : '—'}</td>
+                  <td>{model.capabilities?.output_token_bound != null ? tokens(model.capabilities.output_token_bound) : '—'}</td>
                 </tr>
               {:else}
                 <tr class="empty-row"><td colspan="3"><div class="table-empty"><Inbox size={26} /><span>暂无模型</span></div></td></tr>
@@ -359,16 +364,28 @@
 
 <style>
   .page-pad { padding: 16px 24px; display: flex; flex-direction: column; gap: 14px; }
+  .provider-strip {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 12px 20px;
+    border-top: 1px solid var(--border-soft);
+    background: var(--surface-subtle);
+    border-radius: 0 0 14px 14px;
+  }
+  .provider-title { color: var(--text-secondary); font-size: 12px; font-weight: 600; white-space: nowrap; }
+  .provider-list { display: flex; flex-wrap: wrap; gap: 6px; flex: 1; min-width: 120px; align-items: center; }
   .clickable { cursor: pointer; }
   .clickable.selected { background: var(--primary-soft); }
   .strong-cell { font-weight: 650; color: var(--text); }
   .wrap-cell { white-space: normal; }
   .inline-form { display: flex; gap: 10px; align-items: center; }
-  .inline-form input { flex: 1; max-width: 320px; }
+  .inline-form input { flex: 1; min-width: 180px; max-width: 300px; }
   .actions-row { display: flex; flex-wrap: wrap; gap: 10px; }
   .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; }
   .form-grid label, .form-body label { display: flex; flex-direction: column; gap: 7px; color: var(--text-secondary); font-size: 12px; font-weight: 550; }
-  .form-body { display: flex; flex-direction: column; gap: 16px; padding: 18px 20px 20px; }
+  .form-body { display: flex; flex-direction: column; gap: 16px; padding: 4px 0 0; }
   .form-actions { display: flex; justify-content: flex-end; gap: 10px; }
   .danger-text { color: var(--danger); }
   .danger-btn { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, transparent); }

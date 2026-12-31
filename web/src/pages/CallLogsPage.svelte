@@ -1,8 +1,8 @@
 <script>
   import { onMount } from 'svelte';
   import { Download } from '@lucide/svelte';
-  import { get } from '../api.js';
-  import { money, tokens, dateTime } from '../api.js';
+  import { get, money, tokens, dateTime } from '../api.js';
+  import { notify } from '../toast.js';
   import PageToolbar from '../components/PageToolbar.svelte';
   import QueryBar from '../components/QueryBar.svelte';
   import Pager from '../components/Pager.svelte';
@@ -28,7 +28,6 @@
   let page = $state(1);
   let rows = $state(null);
   let total = $state(null);
-  let overview = $state(null);
   let detail = $state(null);
   let detailOpen = $state(false);
   let busy = $state(false);
@@ -61,6 +60,8 @@
       page = next;
       activeGroup = group;
       query = q.toString();
+      // 后端分页响应已带 total 时直接使用，缺省时再懒查总数。
+      if (typeof result?.total === 'number') total = result.total;
       if (next > 1 && total === null) {
         const counted = await get(countPath + q);
         total = counted?.count ?? null;
@@ -85,14 +86,13 @@
       detail = await get('requests/' + requestId);
       detailOpen = true;
     } catch (e) {
-      error = e.message;
+      notify(e.message, 'error');
     }
   }
 
   async function download() {
     if (busy) return;
     busy = true;
-    error = '';
     try {
       const lines = [];
       let n = 1;
@@ -107,11 +107,12 @@
       }
       const link = document.createElement('a');
       link.href = URL.createObjectURL(new Blob([lines.join('\n') + '\n'], { type: 'application/x-ndjson' }));
-      link.download = 'costs-' + (overview?.date ?? today) + '.jsonl';
+      link.download = 'costs-' + date + (to ? '_' + to : '') + '.jsonl';
       link.click();
       setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      notify('已导出 ' + lines.length + ' 条脱敏记录');
     } catch (e) {
-      error = e.message;
+      notify(e.message, 'error');
     } finally {
       busy = false;
     }
@@ -204,7 +205,9 @@
         {/if}
       </div>
       <Pager page={page} pageSize={size} {total} hasMore={rows.items.length === size} onChange={(p) => load(p)} />
-    {:else if !busy}
+    {:else if busy}
+      <div class="page-pad"><p class="record-count">读取中…</p></div>
+    {:else}
       <div class="page-pad"><EmptyState text="没有符合条件的记录" /></div>
     {/if}
   </div>
@@ -235,7 +238,7 @@
 
 <style>
   .page-pad { padding: 16px 24px; }
-  .detail-body { display: flex; flex-direction: column; gap: 14px; padding: 16px 18px; max-height: 60vh; overflow-y: auto; }
+  .detail-body { display: flex; flex-direction: column; gap: 14px; }
   .attempt { padding: 14px; border: 1px solid var(--border-soft); border-radius: 10px; background: var(--surface-subtle); }
   .attempt h3 { margin: 0 0 8px; font-size: 14px; }
   .attempt p { margin: 4px 0; color: var(--text-secondary); font-size: 13px; }

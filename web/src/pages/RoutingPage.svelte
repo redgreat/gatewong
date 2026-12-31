@@ -1,11 +1,10 @@
 <script>
   import { onMount } from 'svelte';
   import { Plus, Trash2, Rocket, RotateCcw, Power, Inbox } from '@lucide/svelte';
-  import { get, post, put } from '../api.js';
-  import { dateTime } from '../api.js';
+  import { get, post, put, dateTime } from '../api.js';
+  import { notify } from '../toast.js';
   import PageToolbar from '../components/PageToolbar.svelte';
   import QueryBar from '../components/QueryBar.svelte';
-  import EmptyState from '../components/EmptyState.svelte';
   import Pager from '../components/Pager.svelte';
   import Modal from '../components/Modal.svelte';
   import Drawer from '../components/Drawer.svelte';
@@ -20,13 +19,11 @@
   let routes = $state([]);
   let revisions = $state([]);
   let busy = $state(false);
-  let error = $state('');
-  let feedback = $state('');
   let creating = $state(false);
   let aliasName = $state('');
   let picker = $state('');
   let keyword = $state('');
-  $effect(() => { keyword; page = 1; });
+  $effect(() => { keyword; page = 1; counted = false; });
 
   let filtered = $derived(
     keyword ? aliases.filter((item) => item.name.toLowerCase().includes(keyword.toLowerCase())) : aliases
@@ -34,28 +31,30 @@
 
   const PAGE_SIZE = 10;
   let page = $state(1);
+  let counted = $state(false);
   let paged = $derived(filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE));
 
   async function run(task) {
     if (busy) return;
     busy = true;
-    error = '';
-    feedback = '';
     try {
       await task();
     } catch (failure) {
-      error = failure.message;
+      notify(failure.message, 'error');
     } finally {
       busy = false;
     }
   }
 
   async function refresh() {
-    [aliases, channels] = await Promise.all([get('aliases'), get('channels')]);
-    const all = [];
-    for (const item of channels) all.push(...(await get('channels/' + item.id + '/models')));
-    models = all;
-    onCatalogChange({ channels, models });
+    const [aliasList, channelList] = await Promise.all([get('aliases'), get('channels')]);
+    const modelLists = await Promise.all(
+      channelList.map((item) => get('channels/' + item.id + '/models'))
+    );
+    aliases = aliasList;
+    channels = channelList;
+    models = modelLists.flat();
+    onCatalogChange({ aliases, channels, models });
   }
 
   async function open(item) {
@@ -81,7 +80,7 @@
       creating = false;
       await refresh();
       await open(created);
-      feedback = '别名已创建，请配置线路后发布';
+      notify('别名已创建，请配置线路后发布');
     });
   }
 
@@ -101,7 +100,7 @@
       }));
       await put('aliases/' + alias.id + '/routes', { routes: payload });
       await open(alias);
-      feedback = '草稿已保存';
+      notify('草稿已保存');
     });
   }
 
@@ -111,7 +110,7 @@
       await post('aliases/' + alias.id + '/' + name, body);
       await refresh();
       await open(alias);
-      feedback = name === 'publish' ? '已发布新修订' : name === 'disable' ? '别名已停用' : '已回滚并发布';
+      notify(name === 'publish' ? '已发布新修订' : name === 'disable' ? '别名已停用' : '已回滚并发布');
     });
   }
 
@@ -135,7 +134,7 @@
   <PageToolbar title="模型与路由">
     {#snippet right()}
       {#if canWrite}
-        <button onclick={() => { creating = true; error = ''; }}><Plus size={15} /> 新增别名</button>
+        <button onclick={() => (creating = true)}><Plus size={15} /> 新增别名</button>
       {/if}
     {/snippet}
     {#snippet filters()}
@@ -144,9 +143,6 @@
       </QueryBar>
     {/snippet}
   </PageToolbar>
-
-  {#if error}<div class="panel"><div class="page-pad"><EmptyState kind="error" text={error} /></div></div>{/if}
-  {#if feedback}<div class="panel"><div class="page-pad"><p class="status-link success">{feedback}</p></div></div>{/if}
 
   <div class="panel">
     <div class="table-scroll" class:table-busy={busy}>
@@ -160,13 +156,13 @@
               <td>{item.current_revision ?? '—'}</td>
             </tr>
           {:else}
-            <tr class="empty-row"><td colspan="3"><div class="table-empty"><Inbox size={26} /><span>暂无别名</span></div></td></tr>
+            <tr class="empty-row"><td colspan="3"><div class="table-empty"><Inbox size={26} /><span>{busy ? '读取中…' : '暂无别名'}</span></div></td></tr>
           {/each}
         </tbody>
       </table>
     </div>
-      <Pager page={page} pageSize={PAGE_SIZE} total={filtered.length}
-        hasMore={page * PAGE_SIZE < filtered.length} onChange={(p) => (page = p)} />
+      <Pager page={page} pageSize={PAGE_SIZE} total={counted ? filtered.length : null}
+        hasMore={page * PAGE_SIZE < filtered.length} onChange={(p) => { counted = true; page = p; }} />
   </div>
 </div>
 
@@ -185,8 +181,8 @@
                 <tr>
                   <td>{modelLabel(route.channel_model_id)}</td>
                   <td><span class="status-link" class:success={st.cls === 'success'} class:danger={st.cls === 'danger'}>{st.text}</span></td>
-                  <td><input type="number" min="0" bind:value={route.priority} disabled={!canWrite} /></td>
-                  <td><input type="number" min="1" bind:value={route.weight} disabled={!canWrite} /></td>
+                  <td><input class="route-input" type="number" min="0" bind:value={route.priority} disabled={!canWrite} /></td>
+                  <td><input class="route-input" type="number" min="1" bind:value={route.weight} disabled={!canWrite} /></td>
                   <td>
                     {#if canWrite}
                       <button class="ghost small" aria-label="移除线路" onclick={() => (routes = routes.filter((_, i) => i !== index))}>
@@ -281,9 +277,10 @@
   .strong-cell { font-weight: 650; color: var(--text); }
   .wrap-cell { white-space: normal; }
   .inline-form { display: flex; gap: 10px; align-items: center; }
-  .inline-form select { min-width: 260px; }
+  .inline-form select { min-width: 260px; flex: 1; }
+  .route-input { width: 82px; min-height: 34px; padding: 6px 8px; }
   .actions-row { display: flex; flex-wrap: wrap; gap: 10px; }
-  .form-body { display: flex; flex-direction: column; gap: 16px; padding: 18px 20px 20px; }
+  .form-body { display: flex; flex-direction: column; gap: 16px; padding: 4px 0 0; }
   .form-body label { display: flex; flex-direction: column; gap: 7px; color: var(--text-secondary); font-size: 12px; font-weight: 550; }
   .form-actions { display: flex; justify-content: flex-end; gap: 10px; }
   .danger-text { color: var(--danger); }
