@@ -22,8 +22,8 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: npm --prefix web ci --no-audit
       - run: ./script/build-web.sh
-      - run: rebar3 compile
-      - run: rebar3 eunit
+      - name: Format, compile, xref, dialyzer and eunit
+        run: ./script/check.sh
       - name: Test with a private PostgreSQL cluster
         run: |
           sudo apt-get update

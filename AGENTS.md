@@ -11,10 +11,10 @@ gatewong（网关王）是自用 AI 网关。运行边界是一个 Erlang/OTP re
 ```sh
 npm --prefix web ci                 # 安装前端依赖
 ./script/build-web.sh               # 构建前端到 priv/static
-rebar3 compile                      # 编译
-rebar3 eunit                        # 单元测试
+./script/check.sh                   # 格式 + 编译 + xref + dialyzer + eunit
 HEX_OFFLINE=1 ./script/test-pg.sh   # 临时 PostgreSQL + 模拟上游 + Common Test
 rebar3 as prod release              # 生产 release
+rebar3 eunit --cover && rebar3 cover --verbose   # 覆盖率
 ```
 
 `tools/reconcile` 是独立的 OCaml 工具，用 `dune build` 和 `dune runtest` 验证，不依赖 Erlang 工具链。
@@ -23,8 +23,8 @@ rebar3 as prod release              # 生产 release
 
 | 目录 | 职责 |
 |---|---|
-| `src/http` | Cowboy 路由与每请求流水线 `gw_pipeline` |
-| `src/config` | 快照、目录读写、数据库连接池 |
+| `src/http` | `gw_router` 路由表、`gw_http` 监听与探针、`gw_pipeline` 每请求流水线、`gw_stream` SSE 读写翻译、`gw_cache` 静态资源缓存头 |
+| `src/config` | 快照与数据库连接池；目录读写拆为 `gw_catalog`（门面与探测）、`gw_catalog_read`、`gw_catalog_write`、`gw_catalog_util` |
 | `src/routing` | 选路、限流、熔断 |
 | `src/providers` | 上游连接与协议适配器 `gw_provider_*` |
 | `src/billing` | 用量归一化、计价、账本、预算、报表 |
@@ -56,4 +56,4 @@ rebar3 as prod release              # 生产 release
 
 ## 提交前
 
-`rebar3 eunit` 与 `HEX_OFFLINE=1 ./script/test-pg.sh` 必须全绿；改了 `tools/reconcile` 还要跑 `dune runtest`。
+`./script/check.sh`（格式、编译、xref、dialyzer、eunit）与 `HEX_OFFLINE=1 ./script/test-pg.sh` 必须全绿；改了 `tools/reconcile` 还要跑 `dune runtest`。
