@@ -36,6 +36,7 @@
       reports = daily;
       jobs = list;
       state = filter;
+      reportPage = 1;
       jobPage = 1;
     } catch (e) {
       notify(e.message, 'error');
@@ -60,8 +61,8 @@
     {/snippet}
     {#snippet filters()}
       <div class="tabs">
-        <button class:active={tab === 'reports'} onclick={() => (tab = 'reports')}>日报</button>
-        <button class:active={tab === 'jobs'} onclick={() => (tab = 'jobs')}>后台任务</button>
+        <button class={{ 'active': tab === 'reports' }} onclick={() => (tab = 'reports')}>日报</button>
+        <button class={{ 'active': tab === 'jobs' }} onclick={() => (tab = 'jobs')}>后台任务</button>
       </div>
       {#if tab === 'jobs'}
         <select aria-label="任务状态" value={state} disabled={busy} onchange={(e) => refresh(e.currentTarget.value)}>
@@ -73,7 +74,7 @@
   </PageToolbar>
 
   <div class="panel">
-    <div class="table-scroll" class:table-busy={busy}>
+    <div class={['table-scroll', { 'table-busy': busy }]}>
       {#if tab === 'reports'}
         <table class="data-table">
           <thead>
@@ -84,7 +85,7 @@
               <tr>
                 <td class="strong-cell">
                   {report_day}
-                  {#if job_state !== 'done'}<span class="cell-sub">更新{states[job_state]}，显示上次结果</span>{/if}
+                  {#if job_state !== 'done'}<span class="cell-sub">重算状态：{states[job_state]}，显示上次结果</span>{/if}
                 </td>
                 <td>{s.request_count} / {s.attempt_count}</td>
                 <td>{percent(s.success_rate)}</td>
@@ -92,7 +93,7 @@
                 <td>{tokens(s.total_tokens)}</td>
                 <td class="wrap-cell">
                   {#each s.costs as c}
-                    <div>{c.currency ?? '未知币种'} {money(c.confirmed_amount)} / {money(c.pending_amount)} · 未知 {c.unknown_count} 笔</div>
+                    <div>{c.currency ?? '未知币种'} {money(c.confirmed_amount)} / {money(c.pending_amount)} · 待核对 {c.pending_count} 笔 · 未知 {c.unknown_count} 笔 · 已冲正 {c.corrected_count} 笔</div>
                   {:else}—{/each}
                 </td>
                 <td>{dateTime(generated_at)}</td>
@@ -114,7 +115,7 @@
               <tr>
                 <td>{jobLabel(job)}</td>
                 <td>
-                  <span class="status-link" class:success={job.state === 'done'} class:danger={job.state === 'failed'}>
+                  <span class={['status-link', { 'success': job.state === 'done', 'danger': job.state === 'failed' }]}>
                     {states[job.state] ?? job.state}
                   </span>
                 </td>
@@ -137,7 +138,6 @@
 </div>
 
 <style>
-  .page-pad { padding: 16px 24px; }
   .strong-cell { font-weight: 650; color: var(--text); }
   .wrap-cell { white-space: normal; }
 </style>

@@ -12,7 +12,8 @@
   import CallLogsPage from './pages/CallLogsPage.svelte';
   import ReconcilePage from './pages/ReconcilePage.svelte';
   import JobsPage from './pages/JobsPage.svelte';
-  import { setCsrf, get, onUnauthorized } from './api.js';
+  import { notify } from './toast.js';
+  import { setCsrf, get, logout, onUnauthorized } from './api.js';
 
   // 布局壳：左侧菜单切换视图，顶部显示状态与账户；未登录时全屏登录页。
   const validViews = ['dashboard', 'channels', 'routing', 'pricing', 'keys', 'logs', 'reconcile', 'jobs'];
@@ -73,31 +74,26 @@
     }
   }
 
-  // 渠道模型并行拉取，避免渠道多时串行等待。
+  // 渠道模型一次批量读取。
   async function loadCatalog() {
     try {
-      const [channelList, aliasList] = await Promise.all([get('channels'), get('aliases')]);
-      const modelLists = await Promise.all(
-        channelList.map((item) => get('channels/' + item.id + '/models'))
-      );
+      const [channelList, aliasList, modelList] = await Promise.all([get('channels'), get('aliases'), get('channel-models')]);
       channels = channelList;
       aliases = aliasList;
-      models = modelLists.flat();
+      models = modelList;
     } catch {
       // 目录加载失败不阻塞页面；各页面会自行展示错误。
     }
   }
 
   async function signOut() {
-    if (!account) return;
+    if (!account || signingOut) return;
     signingOut = true;
     try {
-      await fetch('/api/admin/logout', {
-        method: 'POST',
-        headers: { 'X-CSRF-Token': account.csrf_token }
-      });
-      account = null;
-      setCsrf('');
+      await logout();
+      onAccountChange(null);
+    } catch (failure) {
+      if (account) notify('退出失败。' + failure.message, 'error');
     } finally {
       signingOut = false;
     }
@@ -117,7 +113,11 @@
   function onAccountChange(next) {
     account = next;
     setCsrf(next?.csrf_token ?? '');
-    if (next) void loadCatalog();
+    if (!next) {
+      channels = []; models = []; aliases = [];
+    } else if (view !== 'routing' && view !== 'channels') {
+      void loadCatalog();
+    }
   }
 
   onMount(() => {
@@ -129,10 +129,7 @@
       // 隐私模式下读取失败时使用默认深色。
     }
     // 任何管理接口返回 401 时退出到登录页，并保留提示。
-    onUnauthorized(() => {
-      account = null;
-      setCsrf('');
-    });
+    onUnauthorized(() => onAccountChange(null));
     void refreshStatus();
     window.addEventListener('hashchange', syncFromHash);
     window.addEventListener('popstate', syncFromHash);
@@ -159,11 +156,11 @@
         {#if view === 'dashboard'}
           <DashboardPage {aliases} />
         {:else if view === 'channels'}
-          <ChannelsPage canWrite={account.role === 'admin'} onCatalogChange={loadCatalog} />
+          <ChannelsPage canWrite={account.role === 'admin'} {onCatalogChange} />
         {:else if view === 'routing'}
-          <RoutingPage canWrite={account.role === 'admin'} onCatalogChange={loadCatalog} />
+          <RoutingPage canWrite={account.role === 'admin'} {onCatalogChange} />
         {:else if view === 'pricing'}
-          <PricingPage canWrite={account.role === 'admin'} {channels} {models} {aliases} onCatalogChange={loadCatalog} />
+          <PricingPage canWrite={account.role === 'admin'} {channels} {models} {aliases} {onCatalogChange} />
         {:else if view === 'keys'}
           <KeysPage {aliases} canWrite={account.role === 'admin'} />
         {:else if view === 'logs'}
@@ -177,7 +174,7 @@
     </div>
   </div>
 {:else}
-  <AdminSession account={null} onAccountChange={onAccountChange} />
+  <AdminSession onAccountChange={onAccountChange} />
 {/if}
 
 <Toast />

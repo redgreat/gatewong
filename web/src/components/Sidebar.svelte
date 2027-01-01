@@ -33,7 +33,7 @@
   }
 </script>
 
-<aside class="sidebar" class:collapsed>
+<aside class={['sidebar', { collapsed }]}>
   <div class="brand-block">
     <div class="brand-row">
       <div class="brand">
@@ -54,7 +54,7 @@
   <nav class="menu">
     {#each items as item}
       <button
-        class:active={view === item.id}
+        class={{ 'active': view === item.id }}
         aria-label={item.label}
         title={item.label}
         onclick={() => navigate(item.id)}

@@ -79,7 +79,6 @@
   .account-trigger { flex-shrink: 0; }
   .account-copy { text-align: left; white-space: nowrap; flex-shrink: 0; }
   .account-copy strong,
-  .account-copy span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 12em; }
   .account-dropdown .account-summary strong,
   .account-dropdown .account-summary span { max-width: none; }
 </style>

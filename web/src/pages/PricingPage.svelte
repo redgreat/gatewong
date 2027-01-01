@@ -67,30 +67,30 @@
   }
 
   async function load() {
-    await run(async () => {
-      policies = await get('price-policies');
-    });
+    policies = await get('price-policies');
   }
 
-  async function open(item) {
-    await run(async () => {
-      policy = item;
-      versions = await get('price-policies/' + item.id + '/versions');
-      versionCounts = { ...versionCounts, [item.id]: versions.length };
-      bindings = [
-        ...models
-          .filter((m) => m.price_policy_id === item.id)
-          .map((m) => ({
-            key: '采购 · ' + (channels.find((c) => c.id === m.channel_id)?.name ?? '') + ' / ' + m.upstream_model,
-            path: 'channel-models/' + m.id
-          })),
-        ...aliases
-          .filter((a) => a.price_policy_id === item.id)
-          .map((a) => ({ key: '参考 · ' + a.name, path: 'aliases/' + a.id }))
-      ];
-      periods = [period()];
-      publishForm = { currency: 'CNY', timezone: 'Asia/Shanghai', effective_at: '' };
-    });
+  async function loadDetail(item) {
+    policy = item;
+    versions = await get('price-policies/' + item.id + '/versions');
+    versionCounts = { ...versionCounts, [item.id]: versions.length };
+    bindings = [
+      ...models
+        .filter((m) => m.price_policy_id === item.id)
+        .map((m) => ({
+          key: '采购 · ' + (channels.find((c) => c.id === m.channel_id)?.name ?? '') + ' / ' + m.upstream_model,
+          path: 'channel-models/' + m.id
+        })),
+      ...aliases
+        .filter((a) => a.price_policy_id === item.id)
+        .map((a) => ({ key: '参考 · ' + a.name, path: 'aliases/' + a.id }))
+    ];
+    periods = [period()];
+    publishForm = { currency: 'CNY', timezone: 'Asia/Shanghai', effective_at: '' };
+  }
+
+  function open(item) {
+    return run(() => loadDetail(item));
   }
 
   async function createPolicy() {
@@ -100,7 +100,7 @@
       policyName = '';
       creating = false;
       await load();
-      await open(item);
+      await loadDetail(item);
       notify('策略已创建');
     });
   }
@@ -126,19 +126,19 @@
       await onCatalogChange();
       await tick();
       await load();
-      if (policy) await open(policy);
+      if (policy) await loadDetail(policy);
       notify('绑定已更新');
     });
   }
 
-  onMount(() => { void load(); });
+  onMount(() => { void run(load); });
 </script>
 
 <div class="page-fill">
   <PageToolbar title="价格策略">
     {#snippet right()}
       {#if canWrite}
-        <button onclick={() => (creating = true)}><Plus size={15} /> 新建策略</button>
+        <button disabled={busy} onclick={() => (creating = true)}><Plus size={15} /> 新建策略</button>
       {/if}
     {/snippet}
     {#snippet filters()}
@@ -149,7 +149,7 @@
   </PageToolbar>
 
   <div class="panel">
-    <div class="table-scroll" class:table-busy={busy}>
+    <div class={['table-scroll', { 'table-busy': busy }]}>
       <table class="data-table">
         <thead><tr><th>策略名称</th><th>版本数</th><th>已绑定对象</th><th></th></tr></thead>
         <tbody>
@@ -239,7 +239,7 @@
           <div class="bind-row">
             <span>{item.key}</span>
             {#if canWrite}
-              <button class="link-button" onclick={() => bind(item.path, '')}>解除绑定</button>
+              <button class="link-button" disabled={busy} onclick={() => bind(item.path, '')}>解除绑定</button>
             {/if}
           </div>
         {:else}
@@ -253,6 +253,7 @@
           <div class="form-grid">
             <label>渠道模型
               <select
+                disabled={busy}
                 value=""
                 onchange={(e) => {
                   const value = e.currentTarget.value;
@@ -268,6 +269,7 @@
             </label>
             <label>模型别名
               <select
+                disabled={busy}
                 value=""
                 onchange={(e) => {
                   const value = e.currentTarget.value;

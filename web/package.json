@@ -5,7 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build"
+    "build": "vite build",
+    "test": "node --test test/*.test.js",
+    "test:browser": "node --test test/browser.mjs",
+    "check": "npm test && npm run build && npm run test:browser"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "7.4.0",

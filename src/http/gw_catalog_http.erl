@@ -87,11 +87,14 @@ run(<<"GET">>, Action, _, _, Req) when
     Action =:= cost_count;
     Action =:= requests;
     Action =:= cost_summary;
+    Action =:= cost_page;
+    Action =:= reconciliation;
     Action =:= costs
 ->
     Query = maps:from_list(cowboy_req:parse_qs(Req)),
     Report =
         case {Action, map_size(Query)} of
+            {reconciliation, N} when N > 0 -> review_page;
             {costs, N} when N > 0 -> cost_summary;
             _ -> Action
         end,

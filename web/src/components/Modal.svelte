@@ -38,10 +38,10 @@
 <svelte:window onkeydown={onKeydown} />
 
 {#if open}
-  <!-- svelte-ignore a11y_click_events_have_key_events a11y_interactive_supports_focus -->
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
   <div
     class="modal-layer"
-    role="dialog"
+    role="dialog" tabindex="-1"
     aria-modal="true"
     aria-label={title}
     onclick={(event) => event.target === event.currentTarget && onClose()}

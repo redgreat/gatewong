@@ -17,7 +17,15 @@
 
 %%%===================================================================
 
--export([all/0, init_per_suite/1, end_per_suite/1, login_and_session/1, catalog_lifecycle/1, init/2]).
+-export([
+    all/0,
+    init_per_suite/1,
+    end_per_suite/1,
+    login_and_session/1,
+    catalog_lifecycle/1,
+    browser_lifecycle/1,
+    init/2
+]).
 
 %%%===================================================================
 %%% 宏定义
@@ -35,7 +43,11 @@
 %% @doc
 %% 返回本套件执行的用例列表。
 %% @end
-all() -> [catalog_lifecycle, login_and_session].
+all() ->
+    case os:getenv("GW_BROWSER_SCRIPT") of
+        false -> [catalog_lifecycle, login_and_session];
+        _ -> [browser_lifecycle]
+    end.
 
 %% @doc
 %% 套件初始化：没有 PostgreSQL 环境时跳过，否则启动测试夹具。
@@ -129,6 +141,7 @@ login_and_session(Config) ->
     {403, _, _} = request(post, "logout", Session, <<>>, Config),
     InvalidCSRF = lists:duplicate(43, $!),
     {403, _, _} = request(post, "logout", [{"x-csrf-token", InvalidCSRF} | Session], <<>>, Config),
+    {200, _, _} = request(get, "session", Session, <<>>, Config),
     {200, SecondHeaders, _} = login(<<"alice">>, <<"test-password">>, Config),
     SecondSession = session_headers(proplists:get_value("set-cookie", SecondHeaders)),
     with_database(fun(Admin) ->
@@ -136,6 +149,9 @@ login_and_session(Config) ->
         verify_role_changes(Admin, Session, Config)
     end),
     {200, _, _} = request(
+        post, "logout", [{"x-csrf-token", binary_to_list(CSRF)} | Session], <<>>, Config
+    ),
+    {401, _, _} = request(
         post, "logout", [{"x-csrf-token", binary_to_list(CSRF)} | Session], <<>>, Config
     ),
     {401, _, _} = request(get, "session", Session, <<>>, Config).
@@ -239,6 +255,115 @@ request(Method, Path, Headers, Body, Config) ->
 %% 目录生命周期主用例：起一个模拟上游，依次验证渠道、别名、密钥、费率、限流、修复与多协议转发。
 %% @end
 catalog_lifecycle(Config) ->
+    with_upstream(fun(Origin) ->
+        verify_migrated_channel(list_to_binary(Origin)),
+        verify_catalog(Config, list_to_binary(Origin))
+    end).
+
+%% 独立空库运行，真实浏览器经管理接口创建所有业务数据。
+browser_lifecycle(Config) ->
+    with_upstream(fun(Origin) ->
+        Script = os:getenv("GW_BROWSER_SCRIPT"),
+        Port = open_port({spawn_executable, os:find_executable("node")}, [
+            binary,
+            {line, 2048},
+            exit_status,
+            stderr_to_stdout,
+            {args, [Script, proplists:get_value(url, Config), Origin]}
+        ]),
+        browser_result(Port),
+        receive
+            {hit, <<"mock-1">>, <<"plain">>} -> ok
+        after 1000 -> ct:fail(missing_upstream_request)
+        end,
+        receive
+            {hit, <<"mock-1">>, <<"race">>} -> ok
+        after 1000 -> ct:fail(missing_priced_request)
+        end,
+        receive
+            {hit, <<"mock-1">>, <<"plain">>} -> ok
+        after 1000 -> ct:fail(missing_soft_budget_request)
+        end,
+        expect_hit(<<"mock-1">>, <<"partial">>),
+        expect_hit(<<"mock-1">>, <<"switch-stream">>),
+        expect_hit(<<"mock-2">>, <<"switch-stream">>),
+        receive
+            {hit, _, _} -> ct:fail(rejected_request_reached_upstream)
+        after 0 -> ok
+        end,
+        with_database(fun(Db) ->
+            verify_browser_billing(Db),
+            {ok, _, [{<<"0">>, <<"1">>, <<"1">>}]} = epgsql:squery(
+                Db,
+                "SELECT (SELECT count(*) FROM gatewong.admin_sessions),"
+                " (SELECT count(*) FROM gatewong.api_keys WHERE revoked_at IS NOT NULL),"
+                " (SELECT count(*) FROM gatewong.reviewed_costs WHERE kind='purchase'"
+                " AND confirmed_amount='0.12345678' AND confirmed_currency='CNY')"
+            )
+        end)
+    end).
+
+%% 使用浏览器发布的同一策略验证上海时间的时段边界，不依赖测试运行时钟。
+verify_browser_billing(Db) ->
+    {ok, _, RateRows} = epgsql:squery(
+        Db,
+        "SELECT (gatewong.price_at(p.id,t)->'rates')::text"
+        " FROM gatewong.price_policies p CROSS JOIN (VALUES"
+        " ('2100-01-01 11:59:59+08'::timestamptz),('2100-01-01 12:00+08'),"
+        " ('2100-01-02 00:00+08')) x(t) WHERE p.name='Live rates' ORDER BY t"
+    ),
+    Usage = #{
+        <<"prompt_tokens">> => 1200, <<"completion_tokens">> => 300, <<"cache_read_tokens">> => 200
+    },
+    [<<"0.01940001">>, <<"0.01980001">>, <<"0.01940001">>] = [
+        element(1, gw_price:calculate(Usage, json:decode(Rates)))
+     || {Rates} <- RateRows
+    ],
+    {ok, _, [{<<"t">>, <<"t">>, <<"t">>}]} = epgsql:squery(
+        Db,
+        "SELECT count(*)=5 AND b.spent=sum(coalesce(x.amount,p.amount)) AND b.reserved=0,"
+        " bool_and(r.amount=0.021 AND r.state='settled'),"
+        " count(f.id)=4 AND bool_and(f.amount=p.amount AND f.version_id=p.version_id)"
+        " FROM gatewong.reservations r JOIN gatewong.budget_buckets b USING(key_id,currency,period)"
+        " JOIN gatewong.cost_entries p ON (p.request_id,p.seq)=(r.request_id,r.seq) AND p.kind='purchase'"
+        " LEFT JOIN gatewong.cost_entries f ON (f.request_id,f.seq)=(r.request_id,r.seq) AND f.kind='reference'"
+        " LEFT JOIN gatewong.corrections x ON (x.request_id,x.seq)=(r.request_id,r.seq)"
+        " GROUP BY b.key_id,b.currency,b.period,b.spent,b.reserved"
+    ).
+
+%% 浏览器验证在途余额及并发拒绝之后才允许模拟上游返回。
+browser_result(Port) ->
+    receive
+        {Port, {data, {eol, <<"release-upstream">>}}} ->
+            receive
+                {holding, Handler} ->
+                    with_database(fun(Db) ->
+                        {ok, _, [{<<"t">>}]} = epgsql:squery(
+                            Db,
+                            "SELECT b.spent=0 AND b.reserved=0.021 AND r.amount=b.reserved AND r.state='held'"
+                            " FROM gatewong.reservations r JOIN gatewong.budget_buckets b USING(key_id,currency,period)"
+                        )
+                    end),
+                    Handler ! complete
+            after 1000 -> ct:fail(upstream_not_held)
+            end,
+            browser_result(Port);
+        {Port, {data, {eol, <<"browser-jobs:", Step/binary>>}}} ->
+            with_database(fun(Db) -> gw_browser_jobs:step(Step, Db) end),
+            browser_result(Port);
+        {Port, {data, {_, Data}}} ->
+            ct:pal("~ts", [Data]),
+            browser_result(Port);
+        {Port, {exit_status, 0}} ->
+            ok;
+        {Port, {exit_status, Code}} ->
+            ct:fail({browser_failed, Code})
+    after 90000 ->
+        port_close(Port),
+        ct:fail(browser_timeout)
+    end.
+
+with_upstream(Test) ->
     Dispatch = cowboy_router:compile([
         {'_', [
             {"/v1/models", ?MODULE, models},
@@ -278,8 +403,7 @@ catalog_lifecycle(Config) ->
     ),
     os:putenv("GW_EADM_SECRET_KEY", "fixture-secret"),
     try
-        verify_migrated_channel(list_to_binary(Origin)),
-        verify_catalog(Config, list_to_binary(Origin))
+        Test(Origin)
     after
         cowboy:stop_listener(gw_test_upstream),
         lists:foreach(
@@ -419,6 +543,7 @@ verify_catalog(Config, Origin) ->
     {200, _, #{<<"ok">> := true}} = call(post, Path ++ "/test", Auth, #{}, Config),
     {200, _, _} = call(post, Path ++ "/activate", Auth, #{}, Config),
     verify_failover(Config, LiveToken, Auth, ChannelData, AliasPath, Draft),
+    verify_batch_models(Config, Auth),
     verify_daily_job(Config, Auth),
     verify_schedulers(Config, Auth, AliasPath),
     verify_channel_update(Config, Origin, Auth, Path, AliasPath, Draft),
@@ -553,6 +678,10 @@ init(Req, {chat, Parent}) ->
                     json:encode(#{usage => #{prompt_tokens => 2, completion_tokens => 1}}),
                     Req1
                 );
+            {<<"mock-2">>, <<"switch-stream">>} ->
+                %% 让换线后的首字延迟与首条线路有可测量的差异。
+                timer:sleep(80),
+                mock_chat(Text, Req1);
             {<<"mock-2">>, <<"switch-plain">>} ->
                 mock_chat(<<"plain">>, Req1);
             {<<"mock-1">>, <<"cut">>} ->
@@ -1560,6 +1689,7 @@ verify_repair(Config, Auth, Path) ->
     [Partial] = [C || #{<<"original_status">> := <<"PENDING_REVIEW">>} = C <- Cases],
     #{<<"request_id">> := Id, <<"original_amount">> := null} = Missing,
     #{<<"request_id">> := Other, <<"original_amount">> := <<"0.00014000">>} = Partial,
+    verify_bill_pages(Config, Auth, Id),
     "keys/" ++ Key = Path,
     Query = "?key_id=" ++ Key,
     {400, _, _} = call(get, "overview?date=2026-02-30", Auth, #{}, Config),
@@ -1618,6 +1748,9 @@ verify_repair(Config, Auth, Path) ->
         {repair, {200, _, Result}} -> ok
     after 4000 -> ct:fail(repair_race)
     end,
+    ReviewPath = "reconciliation?page=1&request_id=" ++ integer_to_list(Id) ++ "&state=",
+    {200, _, #{<<"total">> := 1}} = call(get, ReviewPath ++ "confirmed", Auth, #{}, Config),
+    {200, _, #{<<"total">> := 0}} = call(get, ReviewPath ++ "pending", Auth, #{}, Config),
     {409, _, _} = call(post, Url, Auth, Body#{amount => <<"0">>}, Config),
     {200, _, #{<<"confirmed_amount">> := <<"0.00020000">>}} =
         call(
@@ -2150,13 +2283,21 @@ verify_outage(Config, Token, Auth) ->
             lists:foreach(
                 fun(Role) ->
                     Expected = <<"gatewong_", (atom_to_binary(Role))/binary>>,
-                    {ok, _, [{Expected}]} = gw_db:query(
-                        Role, "SELECT current_setting('application_name')", []
-                    )
+                    {ok, _, [{Expected}]} = recovered_pool_name(Role, 20)
                 end,
                 [online, admin, jobs, settlement, snapshot]
             )
     after 5000 -> ct:fail(outage_timeout)
+    end.
+
+%% 快照刷新每秒借用唯一连接。只在它临时占用连接时重试，连接错误仍立即失败。
+recovered_pool_name(Role, Retries) ->
+    case gw_db:query(Role, "SELECT current_setting('application_name')", []) of
+        busy when Role =:= snapshot, Retries > 0 ->
+            timer:sleep(10),
+            recovered_pool_name(Role, Retries - 1);
+        Result ->
+            Result
     end.
 
 %% @doc
@@ -2210,3 +2351,66 @@ verify_pool_pressure(Config, Auth, Alias) ->
     Overview = fun() -> call(get, "overview", Auth, #{}, Config) end,
     with_database(fun(C) -> gw_pool_pressure:run(Token, list_to_binary(Id), Overview, C) end),
     {200, _, _} = Overview().
+
+verify_batch_models(Config, Auth) ->
+    {200, _, Models} = call(get, "channel-models", Auth, #{}, Config),
+    {200, _, Channels} = call(get, "channels", Auth, #{}, Config),
+    true = length(Channels) > 1,
+    lists:foreach(
+        fun(#{<<"id">> := C}) ->
+            Expected = [M || #{<<"channel_id">> := K} = M <- Models, K =:= C],
+            {200, _, Expected} = call(
+                get, "channels/" ++ binary_to_list(C) ++ "/models", Auth, #{}, Config
+            )
+        end,
+        Channels
+    ).
+
+verify_bill_pages(Config, Auth, Id) ->
+    {400, _, _} = call(get, "reconciliation?page=0", Auth, #{}, Config),
+    {400, _, _} = call(get, "costs/details?page=1&page_size=101", Auth, #{}, Config),
+    with_database(fun(Db) ->
+        {ok, 205} = epgsql:equery(
+            Db,
+            "WITH added AS (INSERT INTO gatewong.attempts(request_id,seq,channel_model_id,config_version,status,finished_at)"
+            " SELECT request_id,n,channel_model_id,config_version,'failed',now() FROM gatewong.attempts"
+            " CROSS JOIN generate_series(1001,1205) n WHERE request_id=$1 AND seq=1 RETURNING request_id,seq)"
+            " INSERT INTO gatewong.cost_entries(request_id,seq,kind,status,amount)"
+            " SELECT request_id,seq,'purchase','PENDING_REVIEW',1234567890.00000001 FROM added",
+            [Id]
+        ),
+        try
+            lists:foreach(
+                fun(Path) ->
+                    Prefix =
+                        Path ++ "?request_id=" ++ integer_to_list(Id) ++ "&page_size=100&page=",
+                    Pages = [
+                        begin
+                            {200, _, #{<<"total">> := Total, <<"items">> := Items}} =
+                                call(get, Prefix ++ P, Auth, #{}, Config),
+                            true = Total >= 205,
+                            Items
+                        end
+                     || P <- ["1", "2", "3", "4"]
+                    ],
+                    [100, 100, _, 0] = lists:map(fun length/1, Pages),
+                    Rows = lists:append(Pages),
+                    lists:seq(1001, 1205) =:=
+                        lists:sort([N || #{<<"seq">> := N} <- Rows, N >= 1001]) orelse
+                        ct:fail(pagination),
+                    [Sample | _] = [R || #{<<"seq">> := 1205} = R <- Rows],
+                    <<"1234567890.00000001">> = maps:get(
+                        <<"amount">>, Sample, maps:get(<<"original_amount">>, Sample, null)
+                    )
+                end,
+                ["reconciliation", "costs/details"]
+            )
+        after
+            {ok, 205} = epgsql:equery(
+                Db, "DELETE FROM gatewong.cost_entries WHERE request_id=$1 AND seq>=1001", [Id]
+            ),
+            {ok, 205} = epgsql:equery(
+                Db, "DELETE FROM gatewong.attempts WHERE request_id=$1 AND seq>=1001", [Id]
+            )
+        end
+    end).

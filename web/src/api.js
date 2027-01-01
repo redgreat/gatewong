@@ -52,7 +52,24 @@ export function onUnauthorized(handler) {
   unauthorizedHandler = handler;
 }
 
-export async function request(path, { method = 'GET', body } = {}) {
+// 默认管理池只有两个连接。限制单页突发请求，排队期间换会话的操作不能发出。
+const waiting = [];
+let active = 0;
+
+export async function request(path, options) {
+  const token = csrfToken;
+  if (active < 2) active++;
+  else await new Promise(resolve => waiting.push(resolve));
+  try {
+    if (token !== csrfToken) throw new ApiError(0, 'unauthenticated', null);
+    return await send(path, token, options);
+  } finally {
+    if (waiting.length) waiting.shift()();
+    else active--;
+  }
+}
+
+async function send(path, token, { method = 'GET', body } = {}) {
   const headers = {};
   if (method !== 'GET' && csrfToken) headers['X-CSRF-Token'] = csrfToken;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
@@ -69,8 +86,6 @@ export async function request(path, { method = 'GET', body } = {}) {
     throw new ApiError(0, 'network', null);
   }
 
-  if (response.status === 204) return null;
-
   let data = null;
   const text = await response.text();
   if (text) {
@@ -81,6 +96,7 @@ export async function request(path, { method = 'GET', body } = {}) {
     }
   }
 
+  if (token !== csrfToken) throw new ApiError(0, 'unauthenticated', null);
   if (!response.ok) {
     if (response.status === 401 && unauthorizedHandler) unauthorizedHandler();
     throw new ApiError(response.status, data?.error, data);
@@ -94,12 +110,20 @@ export const put = (path, body = {}) => request(path, { method: 'PUT', body });
 export const patch = (path, body = {}) => request(path, { method: 'PATCH', body });
 export const del = (path) => request(path, { method: 'DELETE' });
 
+export async function logout() {
+  const result = await request('logout', { method: 'POST' });
+  if (result?.status !== 'signed_out') throw new ApiError(502, 'unavailable', null);
+  setCsrf('');
+}
+
 // 把 API 返回的金额（8 位小数字符串）格式化成易读形式。
 export function money(value, currency = '') {
   if (value === null || value === undefined || value === '') return '—';
-  const num = Number(value);
-  if (!Number.isFinite(num)) return String(value);
-  const text = num.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 8 });
+  const parts = /^(-?)([0-9]+)(?:[.]([0-9]{1,8}))?$/.exec(String(value));
+  if (!parts) return String(value);
+  const [, sign, whole, fraction = ''] = parts;
+  const grouped = whole.replace(/\B(?=(?:[0-9]{3})+(?![0-9]))/g, ',');
+  const text = sign + grouped + '.' + fraction.replace(/0+$/, '').padEnd(2, '0');
   return currency ? `${text} ${currency}` : text;
 }
 

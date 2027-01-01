@@ -34,8 +34,8 @@
 <svelte:window onkeydown={onKeydown} />
 
 {#if open}
-  <!-- svelte-ignore a11y_click_events_have_key_events a11y_interactive_supports_focus -->
-  <div class="drawer-layer" role="dialog" aria-modal="true" aria-label={title} onclick={(e) => e.target === e.currentTarget && onClose()}>
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <div class="drawer-layer" role="dialog" tabindex="-1" aria-modal="true" aria-label={title} onclick={(e) => e.target === e.currentTarget && onClose()}>
     <aside class="drawer" bind:this={drawerEl}>
       <header class="drawer-head">
         <h2>{title}</h2>

@@ -243,11 +243,14 @@ logout(Token, CSRF) when
     byte_size(CSRF) =:= 43
 ->
     Sql =
-        "DELETE FROM gatewong.admin_sessions\n"
-        "           WHERE token_digest = $1 AND csrf_token = $2 AND expires_at > now()",
+        "WITH removed AS (DELETE FROM gatewong.admin_sessions"
+        " WHERE token_digest=$1 AND csrf_token=$2 AND expires_at>now() RETURNING 1)"
+        " SELECT EXISTS(SELECT FROM removed), EXISTS(SELECT FROM gatewong.admin_sessions"
+        " WHERE token_digest=$1 AND expires_at>now())",
     case gw_db:query(admin, Sql, [digest(Token), CSRF]) of
-        {ok, 1} -> ok;
-        {ok, 0} -> {error, csrf};
+        {ok, _, [{true, _}]} -> ok;
+        {ok, _, [{false, true}]} -> {error, csrf};
+        {ok, _, [{false, false}]} -> {error, unauthenticated};
         _ -> {error, unavailable}
     end;
 logout(Token, _) when is_binary(Token), byte_size(Token) =:= 43 ->

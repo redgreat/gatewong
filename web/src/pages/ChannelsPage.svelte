@@ -63,30 +63,27 @@
   }
 
   async function refresh() {
-    const [providerList, channelList] = await Promise.all([get('providers'), get('channels')]);
-    const modelLists = await Promise.all(
-      channelList.map((item) => get('channels/' + item.id + '/models'))
-    );
+    const [providerList, channelList, modelList, aliases] = await Promise.all([
+      get('providers'), get('channels'), get('channel-models'), get('aliases')
+    ]);
     providers = providerList;
     channels = channelList;
-    models = modelLists.flat();
-    onCatalogChange({ channels, models });
+    models = modelList;
+    onCatalogChange({ channels, models, aliases });
   }
 
-  async function open(item) {
-    await run(async () => {
-      channel = await get('channels/' + item.id);
-      channelModels = await get('channels/' + item.id + '/models');
-      references = null;
-      editForm = {
-        protocol: channel.protocol,
-        name: channel.name,
-        base_url: channel.base_url,
-        billing_mode: channel.billing_mode,
-        secret: ''
-      };
-      modelForm = { upstream_model: '', input_token_bound: '', output_token_bound: '' };
-    });
+  async function loadDetail(item) {
+    channel = await get('channels/' + item.id);
+    channelModels = await get('channels/' + item.id + '/models');
+    references = null;
+    editForm = {
+      protocol: channel.protocol,
+      name: channel.name,
+      base_url: channel.base_url,
+      billing_mode: channel.billing_mode,
+      secret: ''
+    };
+    modelForm = { upstream_model: '', input_token_bound: '', output_token_bound: '' };
   }
 
   async function createProvider() {
@@ -109,7 +106,7 @@
       creating = false;
       form = { provider_id: '', protocol: 'openai_compatible', name: '', base_url: '', secret: '' };
       await refresh();
-      await open(created);
+      await loadDetail(created);
       notify('渠道已创建，请先探测连通性再启用');
     });
   }
@@ -199,18 +196,18 @@
   </PageToolbar>
 
   <div class="panel">
-    <div class="table-scroll" class:table-busy={busy}>
+    <div class={['table-scroll', { 'table-busy': busy }]}>
       <table class="data-table">
         <thead>
           <tr><th>渠道</th><th>协议</th><th>计费</th><th>状态</th><th>探测错误</th><th>上游地址</th></tr>
         </thead>
         <tbody>
           {#each paged as item (item.id)}
-            <tr class="clickable" class:selected={channel?.id === item.id} onclick={() => open(item)}>
+            <tr class={['clickable', { 'selected': channel?.id === item.id }]} onclick={() => run(() => loadDetail(item))}>
               <td class="strong-cell">{item.name}</td>
               <td>{protocols[item.protocol] ?? item.protocol}</td>
               <td>{item.billing_mode === 'subscription' ? '订阅' : '按量'}</td>
-              <td><span class="status-link" class:success={item.status === 'active'} class:danger={item.status === 'disabled'}>{states[item.status] ?? item.status}</span></td>
+              <td><span class={['status-link', { 'success': item.status === 'active', 'danger': item.status === 'disabled' }]}>{states[item.status] ?? item.status}</span></td>
               <td class="wrap-cell">{item.probe_error ?? '—'}</td>
               <td class="wrap-cell">{item.base_url}</td>
             </tr>
@@ -245,7 +242,7 @@
   {#if channel}
     <div class="drawer-body">
       <div class="detail-head">
-        <span class="status-link" class:success={channel.status === 'active'} class:danger={channel.status === 'disabled'}>
+        <span class={['status-link', { 'success': channel.status === 'active', 'danger': channel.status === 'disabled' }]}>
           {states[channel.status] ?? channel.status}
         </span>
         <span class="record-count">{protocols[channel.protocol] ?? channel.protocol}</span>
@@ -363,7 +360,6 @@
 </Modal>
 
 <style>
-  .page-pad { padding: 16px 24px; display: flex; flex-direction: column; gap: 14px; }
   .provider-strip {
     display: flex;
     align-items: center;

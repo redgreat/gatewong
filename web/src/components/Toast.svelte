@@ -5,7 +5,7 @@
 
 <div class="toast-stack" aria-live="polite" aria-atomic="false">
   {#each $toasts as item (item.id)}
-    <div class="toast-item" class:error={item.kind === 'error'} role={item.kind === 'error' ? 'alert' : 'status'}>
+    <div class={['toast-item', { 'error': item.kind === 'error' }]} role={item.kind === 'error' ? 'alert' : 'status'}>
       <span class="toast-icon">
         {#if item.kind === 'error'}<CircleAlert size={17} />{:else}<CheckCircle2 size={17} />{/if}
       </span>

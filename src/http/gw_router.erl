@@ -60,6 +60,7 @@ routes() ->
         {"/api/admin/requests", gw_catalog_http, #{<<"GET">> => requests}},
         {"/api/admin/requests/count", gw_catalog_http, #{<<"GET">> => request_count}},
         {"/api/admin/requests/:id", gw_catalog_http, #{<<"GET">> => request_detail}},
+        {"/api/admin/costs/details", gw_catalog_http, #{<<"GET">> => cost_page}},
         {"/api/admin/costs/summary", gw_catalog_http, #{<<"GET">> => cost_summary}},
         {"/api/admin/costs/count", gw_catalog_http, #{<<"GET">> => cost_count}},
         {"/api/admin/costs", gw_catalog_http, #{<<"GET">> => costs}},
@@ -84,6 +85,7 @@ routes() ->
         {"/api/admin/providers", gw_catalog_http, #{
             <<"GET">> => providers, <<"POST">> => new_provider
         }},
+        {"/api/admin/channel-models", gw_catalog_http, #{<<"GET">> => all_models}},
         {"/api/admin/channels", gw_catalog_http, #{
             <<"GET">> => channels, <<"POST">> => new_channel
         }},

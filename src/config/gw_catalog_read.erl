@@ -85,6 +85,18 @@ read_data(daily_reports, _) ->
         "          WHERE d.tenant_id=$1 ORDER BY d.report_day DESC LIMIT 31",
         [Tenant]
     );
+read_data(review_page, Query) ->
+    bill_page(
+        "r.* FROM gatewong.reconciliation r WHERE r.tenant_id=$1",
+        "corrected_at DESC NULLS FIRST,started_at,request_id,seq",
+        Query
+    );
+read_data(cost_page, Query) ->
+    bill_page(
+        "r.* FROM gatewong.reviewed_costs r JOIN gatewong.api_keys k ON k.id=r.key_id WHERE k.tenant_id=$1",
+        "started_at DESC,request_id DESC,seq,kind",
+        Query
+    );
 read_data(reconciliation, _) ->
     {Tenant, _} = identity(),
     list(
@@ -132,6 +144,8 @@ read_data(channels, _) ->
     list("SELECT * FROM gatewong.channel_details ORDER BY name, id", []);
 read_data(channel, Id) ->
     one(list("SELECT * FROM gatewong.channel_details WHERE id = $1", [Id]));
+read_data(all_models, _) ->
+    list("SELECT * FROM gatewong.channel_models ORDER BY channel_id,upstream_model", []);
 read_data(models, Id) ->
     read_data(channel, Id),
     list("SELECT * FROM gatewong.channel_models WHERE channel_id = $1 ORDER BY upstream_model", [Id]);
@@ -188,3 +202,44 @@ simulation(Route) ->
                 <<"excluded_reason">> => maps:get(<<"status">>, Route)
             }
     end.
+
+%% 条数与明细使用同一语句快照，越界页仍返回总数。
+bill_page(Source, Order, Query) ->
+    {Tenant, _} = identity(),
+    Page = bounded(maps:get(<<"page">>, Query, <<"1">>), 2147483647),
+    Size = bounded(maps:get(<<"page_size">>, Query, <<"10">>), 100),
+    {Filter, Params} =
+        case maps:get(<<"request_id">>, Query, <<>>) of
+            <<>> -> {"", []};
+            Id -> {" AND r.request_id=$4", [bounded(Id, 9223372036854775807)]}
+        end,
+    State =
+        case maps:get(<<"state">>, Query, <<>>) of
+            <<>> -> "";
+            <<"pending">> -> " AND r.confirmed_amount IS NULL";
+            <<"confirmed">> -> " AND r.confirmed_amount IS NOT NULL";
+            _ -> fail(invalid_payload)
+        end,
+    one(
+        list(
+            [
+                "WITH bills AS NOT MATERIALIZED (SELECT ",
+                Source,
+                Filter,
+                State,
+                ") SELECT (SELECT count(*) FROM bills) AS total,",
+                " coalesce((SELECT json_agg(p) FROM (SELECT * FROM bills ORDER BY ",
+                Order,
+                " LIMIT $2 OFFSET $3) p),'[]'::json) AS items"
+            ],
+            [Tenant, Size, (Page - 1) * Size | Params]
+        )
+    ).
+
+bounded(Value, Max) when is_binary(Value), byte_size(Value) =< 19 ->
+    case request_id(Value) of
+        N when N =< Max -> N;
+        _ -> fail(invalid_payload)
+    end;
+bounded(_, _) ->
+    fail(invalid_payload).

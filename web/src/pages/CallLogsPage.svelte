@@ -27,7 +27,6 @@
   let tab = $state('costs');
   let page = $state(1);
   let rows = $state(null);
-  let total = $state(null);
   let detail = $state(null);
   let detailOpen = $state(false);
   let busy = $state(false);
@@ -35,7 +34,7 @@
   let activeGroup = $state('channel');
   let query = $state('');
 
-  // 首次加载不查总数；用户翻到第二页起才补查，避免每次都付 count 的代价。
+  // 请求与费用列表均由同一条查询返回当前页和精确总数。
   async function load(next = 1, view = tab) {
     if (busy) return;
     busy = true;
@@ -51,22 +50,12 @@
       const path = view === 'requests'
         ? 'requests?'
         : 'costs/summary?group_by=' + encodeURIComponent(group) + '&';
-      const countPath = view === 'requests'
-        ? 'requests/count?'
-        : 'costs/count?group_by=' + encodeURIComponent(group) + '&';
       const result = await get(path + q + '&page_size=' + size + '&page=' + next);
       rows = result;
       tab = view;
       page = next;
       activeGroup = group;
       query = q.toString();
-      // 后端分页响应已带 total 时直接使用，缺省时再懒查总数。
-      if (typeof result?.total === 'number') total = result.total;
-      if (next > 1 && total === null) {
-        const counted = await get(countPath + q);
-        total = counted?.count ?? null;
-      }
-      if (total !== null && next * size >= total) total = Math.max(total, next * size);
     } catch (e) {
       error = e.message;
       rows = null;
@@ -75,9 +64,8 @@
     }
   }
 
-  // 换筛选条件时总数失效，重新懒查。
+  // 更换筛选条件后回到第一页。
   function reload() {
-    total = null;
     return load(1);
   }
 
@@ -125,16 +113,16 @@
   <PageToolbar title="调用日志">
     {#snippet filters()}
       <div class="tabs">
-        <button class:active={tab === 'costs'} onclick={() => { total = null; void load(1, 'costs'); }}>费用统计</button>
-        <button class:active={tab === 'requests'} onclick={() => { total = null; void load(1, 'requests'); }}>调用日志</button>
+        <button disabled={busy} class={{ 'active': tab === 'costs' }} onclick={() => { void load(1, 'costs'); }}>费用统计</button>
+        <button aria-label="查看调用日志" disabled={busy} class={{ 'active': tab === 'requests' }} onclick={() => { void load(1, 'requests'); }}>调用日志</button>
         {#if tab === 'costs'}
-          <select aria-label="费用分组" bind:value={group} onchange={() => { total = null; void load(1); }}>
+          <select aria-label="费用分组" disabled={busy} value={group} onchange={(e) => { group = e.currentTarget.value; void load(1); }}>
             {#each Object.entries(groups) as [value, name]}<option {value}>按{name}</option>{/each}
           </select>
           <button class="ghost" disabled={!rows?.total} onclick={download}><Download size={15} /> 脱敏导出</button>
         {/if}
       </div>
-      <QueryBar loading={busy} onSearch={reload} onReset={() => { date = today; to = ''; alias = ''; status = ''; id = ''; total = null; void load(1); }}>
+      <QueryBar loading={busy} onSearch={reload} onReset={() => { date = today; to = ''; alias = ''; status = ''; id = ''; void load(1); }}>
         <label>起始日<input type="date" bind:value={date} /></label>
         <label>结束日<input type="date" min={date} bind:value={to} /></label>
         <label>模型别名
@@ -144,7 +132,7 @@
           </select>
         </label>
         <label>请求状态
-          <select bind:value={status}>
+          <select aria-label="请求状态" bind:value={status}>
             <option value="">全部</option>
             {#each Object.entries(states) as [value, name]}<option {value}>{name}</option>{/each}
           </select>
@@ -159,7 +147,7 @@
     {#if error}
       <div class="page-pad"><EmptyState kind="error" text={error} /></div>
     {:else if rows && rows.items?.length}
-      <div class="table-scroll" class:table-busy={busy}>
+      <div class={['table-scroll', { 'table-busy': busy }]}>
         {#if tab === 'costs'}
           <table class="data-table">
             <thead>
@@ -193,7 +181,7 @@
                   <td><button class="link-button" onclick={() => inspect(r.request_id)}>{r.request_id}</button></td>
                   <td>{dateTime(r.started_at)}</td>
                   <td>{r.alias_name}</td>
-                  <td><span class="status-link" class:success={r.status === 'completed'} class:danger={r.status === 'failed'}>{states[r.status] ?? r.status}</span></td>
+                  <td><span class={['status-link', { 'success': r.status === 'completed', 'danger': r.status === 'failed' }]}>{states[r.status] ?? r.status}</span></td>
                   <td>{r.attempt_count}</td>
                   <td>{r.first_content_ms ?? '—'}</td>
                   <td>{tokens(r.total_tokens)}</td>
@@ -204,7 +192,7 @@
           </table>
         {/if}
       </div>
-      <Pager page={page} pageSize={size} {total} hasMore={rows.items.length === size} onChange={(p) => load(p)} />
+      <Pager page={page} pageSize={size} total={rows.total} onChange={(p) => load(p)} />
     {:else if busy}
       <div class="page-pad"><p class="record-count">读取中…</p></div>
     {:else}

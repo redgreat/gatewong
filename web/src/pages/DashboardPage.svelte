@@ -20,6 +20,7 @@
   let busy = $state(false);
   let error = $state('');
   let points = $state([]);
+  let overview = $state(null);
 
   function dayShift(base, days) {
     const d = new Date(base + 'T00:00:00');
@@ -49,11 +50,13 @@
     try {
       const q = new URLSearchParams({ date, bucket });
       if (to) q.set('to', to);
-      const trend = await get('trend?' + q);
+      const [trend, summary] = await Promise.all([get('trend?' + q), get('overview?' + q)]);
+      overview = summary;
       points = trend?.items ?? [];
     } catch (e) {
       error = e.message;
       points = [];
+      overview = null;
     } finally {
       busy = false;
     }
@@ -65,22 +68,25 @@
     void load();
   }
 
-  let rangeText = $derived(date + (to && to !== date ? ' 至 ' + to : ''));
-
   onMount(() => { void load(); });
 </script>
 
 <div class="overview">
   <div class="range-row">
+    {#if overview}
+      <div class="range-summary">
+        请求 {overview.request_count} · 尝试 {overview.attempt_count} · 待核对 {overview.pending_count} · 首字 P95 {overview.first_content_p95_ms == null ? '—' : overview.first_content_p95_ms + ' ms'}（{overview.first_content_samples} 个样本）
+      </div>
+    {/if}
     {#each ranges as r}
-      <button class="chip" class:active={rangeKey === r.key} onclick={() => pick(r)}>{r.label}</button>
+      <button disabled={busy} class={['chip', { 'active': rangeKey === r.key }]} onclick={() => pick(r)}>{r.label}</button>
     {/each}
     <button class="icon-button" aria-label="刷新" title="刷新" onclick={load} disabled={busy}>
       <RefreshCw size={16} class={busy ? 'rotated' : ''} />
     </button>
   </div>
 
-  <div class="chart-body" class:table-busy={busy}>
+  <div class={['chart-body', { 'table-busy': busy }]}>
     {#if error}
       <p class="empty">{error}</p>
     {:else if points.length}
@@ -93,6 +99,7 @@
 
 <style>
   .overview { display: flex; flex-direction: column; height: 100%; gap: 12px; }
+  .range-summary { margin-right: auto; color: var(--text-secondary); font-size: 13px; }
   .range-row { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
   .chip { padding: 5px 12px; font-size: 12px; border-radius: 999px; }
   .chip.active { color: var(--primary); border-color: var(--primary); background: var(--primary-soft); }

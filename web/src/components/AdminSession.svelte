@@ -2,7 +2,8 @@
   import { onMount } from 'svelte';
   import { Waypoints } from '@lucide/svelte';
 
-  let { account = $bindable(null), onAccountChange } = $props();
+  let { onAccountChange } = $props();
+  let account = null;
   let loginname = $state('');
   let password = $state('');
   let pending = $state(true);
@@ -26,9 +27,9 @@
 
   function message(status, action) {
     if (status === 401 && action === 'login') return '登录名或密码无效。';
-    if (status === 403 && action !== 'logout') return '此账号没有网关管理权限。';
+    if (status === 403) return '此账号没有网关管理权限。';
     if (status === 503) return '登录服务暂不可用。';
-    return action === 'logout' ? '退出失败，请刷新页面后重试。' : '登录失败，请重试。';
+    return '登录失败，请重试。';
   }
 
   async function signIn(event) {
@@ -55,40 +56,10 @@
     }
   }
 
-  async function signOut() {
-    pending = true;
-    error = '';
-    try {
-      const response = await fetch('/api/admin/logout', {
-        method: 'POST',
-        headers: { 'X-CSRF-Token': account.csrf_token }
-      });
-      if (response.ok || response.status === 401) {
-        account = null;
-        onAccountChange?.(null);
-      } else {
-        error = message(response.status, 'logout');
-      }
-    } catch {
-      error = '无法连接管理接口。';
-    } finally {
-      pending = false;
-    }
-  }
-
   onMount(() => { void loadSession(); });
 </script>
 
-{#if account}
-  <section class="account-bar" aria-label="管理会话">
-    <div class="account-id">
-      <strong>{account.username}</strong>
-      <span>{account.role === 'admin' ? '管理员' : '只读'}</span>
-    </div>
-    <button class="ghost-btn" onclick={signOut} disabled={pending}>退出登录</button>
-    {#if error}<p role="alert">{error}</p>{/if}
-  </section>
-{:else if pending}
+{#if pending}
   <div class="login-screen">
     <p class="login-hint">正在检查会话…</p>
   </div>
@@ -127,40 +98,6 @@
 {/if}
 
 <style>
-  /* 会话已建立时的账户条 */
-  .account-bar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    max-width: 720px;
-    margin-bottom: 20px;
-    padding: 18px 22px;
-    border: 1px solid var(--border);
-    border-radius: 14px;
-    background: var(--surface);
-    box-shadow: var(--shadow-sm);
-  }
-  .account-id { display: flex; align-items: baseline; gap: 10px; }
-  .account-id strong { font-size: 16px; color: var(--text); }
-  .account-id span { color: var(--text-secondary); font-size: 13px; }
-  .account-bar p { flex-basis: 100%; margin: 0; color: var(--danger); font-size: 13px; }
-  .ghost-btn {
-    padding: 8px 14px;
-    border: 1px solid var(--border);
-    border-radius: 9px;
-    background: transparent;
-    color: var(--text-secondary);
-    font: inherit;
-    font-size: 13px;
-    cursor: pointer;
-    transition: border-color .16s ease, color .16s ease;
-  }
-  .ghost-btn:hover { border-color: var(--primary); color: var(--primary); }
-  .ghost-btn:disabled { opacity: .6; cursor: wait; }
-
-  /* 全屏登录页 */
   .login-screen {
     position: fixed;
     inset: 0;

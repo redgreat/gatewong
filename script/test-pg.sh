@@ -2,6 +2,12 @@
 set -eu
 cd "$(dirname "$0")/.."
 
+case "${1:-}" in
+    --browser) ./script/build-web.sh ;;
+    "") ;;
+    *) echo "usage: $0 [--browser]" >&2; exit 2 ;;
+esac
+
 pg_bin=${PG_BIN:-$(pg_config --bindir)}
 pg_data=$(mktemp -d "${TMPDIR:-/tmp}/gatewong-pg.XXXXXX")
 # Keep the Unix socket path short on macOS.
@@ -13,7 +19,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
-unset PGHOSTADDR PGSERVICE PGSERVICEFILE PGOPTIONS
+unset GW_BROWSER_SCRIPT PGHOSTADDR PGSERVICE PGSERVICEFILE PGOPTIONS
 PGPORT=55439
 "$pg_bin/initdb" -D "$pg_data" -A trust -U gatewong_migration --no-locale >/dev/null
 "$pg_bin/pg_ctl" -D "$pg_data" -l "$pg_data/server.log" -w start \
@@ -22,10 +28,14 @@ PGPORT=55439
 export PGHOST="$pg_socket" PGPORT PGUSER=gatewong_migration PGDATABASE=gatewong_test PGSSLMODE=disable PG_BIN="$pg_bin"
 export PATH="$pg_bin:$PATH"
 rebar3 compile
-sh test/db-upgrade.sh text
-sh test/db-upgrade.sh cutover
+if [ "${1:-}" != --browser ]; then
+    sh test/db-upgrade.sh text
+    sh test/db-upgrade.sh cutover
+fi
 ./script/db.sh up
-sh test/db-upgrade.sh upgrade
+if [ "${1:-}" != --browser ]; then
+    sh test/db-upgrade.sh upgrade
+fi
 "$pg_bin/psql" -X -v ON_ERROR_STOP=1 -h "$pg_socket" -p "$PGPORT" \
     -U gatewong_migration -d gatewong_test <<'SQL'
 CREATE ROLE gatewong_test_reader LOGIN;
@@ -37,6 +47,11 @@ SQL
     -U gatewong_migration -d gatewong_test -f test/eadm_fixture.sql
 
 export GW_TEST_PG_SOCKET="$pg_socket" PGPORT
+if [ "${1:-}" = --browser ]; then
+    export GW_BROWSER_SCRIPT="$PWD/web/test/live.mjs"
+    rebar3 ct
+    exit 0
+fi
 rebar3 ct
 
 # Independent VMs and pools contend for a single tenant/day on the same PG socket.

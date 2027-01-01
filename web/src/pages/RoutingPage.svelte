@@ -47,29 +47,24 @@
   }
 
   async function refresh() {
-    const [aliasList, channelList] = await Promise.all([get('aliases'), get('channels')]);
-    const modelLists = await Promise.all(
-      channelList.map((item) => get('channels/' + item.id + '/models'))
-    );
+    const [aliasList, channelList, modelList] = await Promise.all([get('aliases'), get('channels'), get('channel-models')]);
     aliases = aliasList;
     channels = channelList;
-    models = modelLists.flat();
+    models = modelList;
     onCatalogChange({ aliases, channels, models });
   }
 
-  async function open(item) {
-    await run(async () => {
-      const path = 'aliases/' + item.id;
-      const [current, draft, history] = await Promise.all([
-        get(path),
-        get(path + '/simulate'),
-        get(path + '/revisions')
-      ]);
-      alias = current;
-      routes = draft;
-      revisions = history;
-      picker = '';
-    });
+  async function loadDetail(item) {
+    const path = 'aliases/' + item.id;
+    const [current, draft, history] = await Promise.all([
+      get(path),
+      get(path + '/simulate'),
+      get(path + '/revisions')
+    ]);
+    alias = current;
+    routes = draft;
+    revisions = history;
+    picker = '';
   }
 
   async function createAlias() {
@@ -79,7 +74,7 @@
       aliasName = '';
       creating = false;
       await refresh();
-      await open(created);
+      await loadDetail(created);
       notify('别名已创建，请配置线路后发布');
     });
   }
@@ -99,7 +94,7 @@
         weight: Number(weight)
       }));
       await put('aliases/' + alias.id + '/routes', { routes: payload });
-      await open(alias);
+      await loadDetail(alias);
       notify('草稿已保存');
     });
   }
@@ -109,7 +104,7 @@
     await run(async () => {
       await post('aliases/' + alias.id + '/' + name, body);
       await refresh();
-      await open(alias);
+      await loadDetail(alias);
       notify(name === 'publish' ? '已发布新修订' : name === 'disable' ? '别名已停用' : '已回滚并发布');
     });
   }
@@ -145,14 +140,14 @@
   </PageToolbar>
 
   <div class="panel">
-    <div class="table-scroll" class:table-busy={busy}>
+    <div class={['table-scroll', { 'table-busy': busy }]}>
       <table class="data-table">
         <thead><tr><th>别名</th><th>状态</th><th>当前修订</th></tr></thead>
         <tbody>
           {#each paged as item (item.id)}
-            <tr class="clickable" class:selected={alias?.id === item.id} onclick={() => open(item)}>
+            <tr class={['clickable', { 'selected': alias?.id === item.id }]} onclick={() => run(() => loadDetail(item))}>
               <td class="strong-cell">{item.name}</td>
-              <td><span class="status-link" class:success={item.published} class:danger={!item.published}>{item.published ? '已发布' : '未发布'}</span></td>
+              <td><span class={['status-link', { 'success': item.published, 'danger': !item.published }]}>{item.published ? '已发布' : '未发布'}</span></td>
               <td>{item.current_revision ?? '—'}</td>
             </tr>
           {:else}
@@ -177,10 +172,10 @@
             <thead><tr><th>候选线路</th><th>状态</th><th>优先级</th><th>权重</th><th></th></tr></thead>
             <tbody>
               {#each routes as route, index (route.channel_model_id)}
-                {@const st = eligibleLabel(route)}
+                {const st = $derived(eligibleLabel(route))}
                 <tr>
                   <td>{modelLabel(route.channel_model_id)}</td>
-                  <td><span class="status-link" class:success={st.cls === 'success'} class:danger={st.cls === 'danger'}>{st.text}</span></td>
+                  <td><span class={['status-link', { 'success': st.cls === 'success', 'danger': st.cls === 'danger' }]}>{st.text}</span></td>
                   <td><input class="route-input" type="number" min="0" bind:value={route.priority} disabled={!canWrite} /></td>
                   <td><input class="route-input" type="number" min="1" bind:value={route.weight} disabled={!canWrite} /></td>
                   <td>
@@ -271,7 +266,6 @@
 </Modal>
 
 <style>
-  .page-pad { padding: 16px 24px; display: flex; flex-direction: column; gap: 14px; }
   .clickable { cursor: pointer; }
   .clickable.selected { background: var(--primary-soft); }
   .strong-cell { font-weight: 650; color: var(--text); }

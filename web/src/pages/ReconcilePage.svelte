@@ -10,28 +10,38 @@
   // 账单对账：按上游账单确认采购金额，系统据此释放或调整预算预留。
   let { canWrite = false, models = [] } = $props();
 
-  let reviews = $state([]);
-  let costs = $state([]);
+  let rows = $state([]);
+  let total = $state(0);
   let busy = $state(false);
   let forms = $state({});
   let keyword = $state('');
   let tab = $state('reviews');
 
-  let filtered = $derived(
-    keyword.trim() ? reviews.filter((item) => item.request_id === keyword.trim()) : reviews
-  );
-  let filteredCosts = $derived(
-    keyword.trim() ? costs.filter((item) => item.request_id === keyword.trim()) : costs
-  );
-
   const PAGE_SIZE = 10;
   let page = $state(1);
-  let costPage = $state(1);
-  let counted = $state(false);
-  let costCounted = $state(false);
-  $effect(() => { keyword; page = 1; costPage = 1; counted = false; costCounted = false; });
-  let paged = $derived(filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE));
-  let pagedCosts = $derived(filteredCosts.slice((costPage - 1) * PAGE_SIZE, costPage * PAGE_SIZE));
+  let reviewState = $state('');
+  let applied = { request_id: '', state: '' };
+
+  async function fetchPage(target, nextTab, filters) {
+    const path = nextTab === 'reviews' ? 'reconciliation' : 'costs/details';
+    const params = new URLSearchParams({ page: target, page_size: PAGE_SIZE, ...filters });
+    const result = await get(path + '?' + params);
+    const last = Math.max(1, Math.ceil(result.total / PAGE_SIZE));
+    if (target > last) return fetchPage(last, nextTab, filters);
+    tab = nextTab;
+    page = target;
+    applied = filters;
+    rows = result.items;
+    total = result.total;
+  }
+
+  function load(target = page, nextTab = tab, filters = applied) {
+    return run(() => fetchPage(target, nextTab, filters));
+  }
+
+  function search(nextTab = tab) {
+    return load(1, nextTab, { request_id: keyword.trim(), state: nextTab === 'reviews' ? reviewState : '' });
+  }
 
   async function run(task) {
     if (busy) return;
@@ -43,12 +53,6 @@
     } finally {
       busy = false;
     }
-  }
-
-  async function load() {
-    await run(async () => {
-      [reviews, costs] = await Promise.all([get('reconciliation'), get('costs')]);
-    });
   }
 
   function modelName(id) {
@@ -74,11 +78,11 @@
         amount: data.amount,
         evidence: data.evidence
       });
-      await load();
       const next = { ...forms };
       delete next[key];
       forms = next;
       notify('已确认 ' + item.request_id + ' 尝试 ' + item.seq);
+      await fetchPage(page, tab, applied);
     });
   }
 
@@ -88,32 +92,37 @@
 <div class="page-fill">
   <PageToolbar title="账单对账">
     {#snippet right()}
-      <button class="ghost" onclick={load} disabled={busy}><RefreshCw size={15} /> 刷新</button>
+      <button class="ghost" onclick={() => load()} disabled={busy}><RefreshCw size={15} /> 刷新</button>
     {/snippet}
     {#snippet filters()}
       <div class="tabs">
-        <button class:active={tab === 'reviews'} onclick={() => (tab = 'reviews')}>待核对</button>
-        <button class:active={tab === 'costs'} onclick={() => (tab = 'costs')}>费用明细</button>
+        <button class={{ active: tab === 'reviews' }} disabled={busy} onclick={() => search('reviews')}>核对记录</button>
+        <button class={{ active: tab === 'costs' }} disabled={busy} onclick={() => search('costs')}>费用明细</button>
       </div>
-      <QueryBar loading={busy} onSearch={load} onReset={() => { keyword = ''; void load(); }}>
+      <QueryBar loading={busy} onSearch={() => search()} onReset={() => { keyword = ''; reviewState = ''; void search(); }}>
         <label>请求 ID<input bind:value={keyword} placeholder="精确筛选" /></label>
+        {#if tab === 'reviews'}
+          <label>核对状态<select bind:value={reviewState}>
+            <option value="">全部</option><option value="pending">待核对</option><option value="confirmed">已核对</option>
+          </select></label>
+        {/if}
       </QueryBar>
     {/snippet}
   </PageToolbar>
 
   <div class="panel">
-    <div class="table-scroll" class:table-busy={busy}>
+    <div class={['table-scroll', { 'table-busy': busy }]}>
       {#if tab === 'reviews'}
         <table class="data-table">
           <thead><tr><th>请求</th><th>尝试</th><th>渠道模型</th><th>状态</th><th>原金额</th><th>确认金额</th><th>凭据</th></tr></thead>
           <tbody>
-            {#each paged as item (item.request_id + '/' + item.seq)}
+            {#each rows as item (item.request_id + '/' + item.seq)}
               <tr>
                 <td>{item.request_id}</td>
                 <td>{item.seq}</td>
                 <td>{modelName(item.channel_model_id)}</td>
                 <td>
-                  <span class="status-link" class:success={item.confirmed_amount !== null} class:danger={item.confirmed_amount === null}>
+                  <span class={['status-link', item.confirmed_amount === null ? 'danger' : 'success']}>
                     {item.confirmed_amount !== null ? '已核对' : '待核对'}
                   </span>
                 </td>
@@ -150,13 +159,12 @@
             {/each}
           </tbody>
         </table>
-        <Pager page={page} pageSize={PAGE_SIZE} total={counted ? filtered.length : null}
-          hasMore={page * PAGE_SIZE < filtered.length} onChange={(p) => { counted = true; page = p; }} />
+        <Pager {page} pageSize={PAGE_SIZE} {total} onChange={(p) => load(p)} />
       {:else}
         <table class="data-table">
           <thead><tr><th>请求</th><th>尝试</th><th>类型</th><th>金额</th><th>状态</th><th>Token</th><th>开始时间</th></tr></thead>
           <tbody>
-            {#each pagedCosts as cost (cost.request_id + '/' + cost.seq + '/' + cost.kind)}
+            {#each rows as cost (cost.request_id + '/' + cost.seq + '/' + cost.kind)}
               <tr>
                 <td>{cost.request_id}</td>
                 <td>{cost.seq}</td>
@@ -171,15 +179,13 @@
             {/each}
           </tbody>
         </table>
-        <Pager page={costPage} pageSize={PAGE_SIZE} total={costCounted ? filteredCosts.length : null}
-          hasMore={costPage * PAGE_SIZE < filteredCosts.length} onChange={(p) => { costCounted = true; costPage = p; }} />
+        <Pager {page} pageSize={PAGE_SIZE} {total} onChange={(p) => load(p)} />
       {/if}
     </div>
   </div>
 </div>
 
 <style>
-  .page-pad { padding: 16px 24px; }
   .form-row td { background: var(--surface-subtle); padding: 0; }
   .reconcile-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; padding: 14px 18px; }
   .reconcile-form label { display: flex; flex-direction: column; gap: 6px; color: var(--text-secondary); font-size: 12px; }

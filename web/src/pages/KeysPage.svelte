@@ -168,7 +168,7 @@
   <PageToolbar title="访问密钥">
     {#snippet right()}
       {#if canWrite}
-        <button onclick={() => (creating = true)}><Plus size={15} /> 新建密钥</button>
+        <button disabled={busy} onclick={() => (creating = true)}><Plus size={15} /> 新建密钥</button>
       {/if}
     {/snippet}
     {#snippet filters()}
@@ -186,18 +186,18 @@
   </PageToolbar>
 
   <div class="panel">
-    <div class="table-scroll" class:table-busy={busy}>
+    <div class={['table-scroll', { 'table-busy': busy }]}>
       <table class="data-table">
         <thead>
           <tr><th>项目</th><th>前缀</th><th>状态</th><th>所有者</th><th>授权别名</th><th>到期时间</th><th>操作</th></tr>
         </thead>
         <tbody>
           {#each paged as item (item.id)}
-            {@const st = statusOf(item)}
+            {const st = $derived(statusOf(item))}
             <tr>
               <td class="strong-cell">{item.project}</td>
               <td><code>{item.prefix}…</code></td>
-              <td><span class="status-link" class:success={st.cls === 'success'} class:danger={st.cls === 'danger'}>{st.text}</span></td>
+              <td><span class={['status-link', { 'success': st.cls === 'success', 'danger': st.cls === 'danger' }]}>{st.text}</span></td>
               <td><code class="owner-id" title={item.owner_id}>{item.owner_id}</code></td>
               <td class="wrap-cell">
                 {aliases.filter((a) => item.alias_ids.includes(a.id)).map((a) => a.name).join('、') || '无'}
@@ -206,8 +206,7 @@
               <td>
                 <div class="row-actions">
                   <button
-                    class="ghost small"
-                    class:active={expanded[item.id]}
+                    class={['ghost small', { 'active': expanded[item.id] }]}
                     onclick={() => toggleLimits(item.id)}
                     title="限流与月度预算"
                     aria-label="限流与月度预算"
@@ -242,7 +241,7 @@
     <label>搜索 eadm 用户
       <span class="inline">
         <input bind:value={query} placeholder="登录名或姓名" maxlength="50" onkeydown={(e) => e.key === 'Enter' && search()} />
-        <button class="ghost" onclick={search}>搜索</button>
+        <button class="ghost" onclick={search} disabled={busy || !query.trim()}>搜索</button>
       </span>
     </label>
     <label>所有者
@@ -265,7 +264,7 @@
       </div>
       <div class="alias-picker" role="group" aria-label="授权别名">
         {#each published as alias (alias.id)}
-          <label class="alias-option" class:checked={selected.includes(alias.id)}>
+          <label class={['alias-option', { 'checked': selected.includes(alias.id) }]}>
             <input type="checkbox" checked={selected.includes(alias.id)} onchange={() => toggleAlias(alias.id)} />
             <span>{alias.name}</span>
           </label>
@@ -292,7 +291,7 @@
       </div>
       <div class="alias-picker" role="group" aria-label="授权别名">
         {#each published as alias (alias.id)}
-          <label class="alias-option" class:checked={selected.includes(alias.id)}>
+          <label class={['alias-option', { 'checked': selected.includes(alias.id) }]}>
             <input type="checkbox" checked={selected.includes(alias.id)} onchange={() => toggleAlias(alias.id)} />
             <span>{alias.name}</span>
           </label>
@@ -320,7 +319,6 @@
 </Modal>
 
 <style>
-  .page-pad { padding: 16px 24px; }
   .strong-cell { font-weight: 650; color: var(--text); }
   .wrap-cell { white-space: normal; }
   .limits-row td { background: var(--surface-subtle); padding: 0; }

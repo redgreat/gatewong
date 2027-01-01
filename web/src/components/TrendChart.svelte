@@ -72,6 +72,7 @@
   );
 
   let activePoint = $derived(active >= 0 && active < points.length ? points[active] : null);
+  let selected = $derived(activePoint ?? points[0]);
   let tooltipLeft = $derived(
     activePoint ? Math.min(Math.max(x(active), 96), Math.max(96, chartWidth - 96)) : 0
   );
@@ -105,9 +106,12 @@
 
   function onKeydown(event) {
     if (!points.length) return;
-    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+    if (event.key === 'Home' || event.key === 'End') {
       event.preventDefault();
-      const step = event.key === 'ArrowLeft' ? -1 : 1;
+      active = event.key === 'Home' ? 0 : points.length - 1;
+    } else if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
+      event.preventDefault();
+      const step = ['ArrowLeft', 'ArrowDown'].includes(event.key) ? -1 : 1;
       const start = active < 0 ? (step > 0 ? -1 : points.length) : active;
       active = Math.max(0, Math.min(points.length - 1, start + step));
     } else if (event.key === 'Escape') {
@@ -127,7 +131,13 @@
         viewBox={`0 0 ${chartWidth} ${height}`}
         width={chartWidth}
         height={height}
-        role="application"
+        role="slider"
+        aria-valuemin="1"
+        aria-valuemax={points.length}
+        aria-valuenow={activePoint ? active + 1 : 1}
+        aria-valuetext={fullBucket(selected) + '，请求 ' + selected.request_count + '，成功率 ' + successRate(selected).toFixed(1) + '%'}
+        onfocus={() => { if (!activePoint) active = 0; }}
+        onblur={() => (active = -1)}
         aria-label="请求量与成功率趋势，可用左右方向键查看各时间桶"
         tabindex="0"
         onkeydown={onKeydown}
